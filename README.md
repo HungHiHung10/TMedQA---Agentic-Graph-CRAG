@@ -1,6 +1,10 @@
 # TMed-QA: Medical AI Agentic Corrective RAG (CRAG) System
 
 <p align="left">
+  <img src="logo/TMed-QA.png" alt="TMed-QA logo" width="180"/>
+</p>
+
+<p align="left">
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue?style=flat&logo=python&logoColor=white" alt="Python"/>
   <img src="https://img.shields.io/badge/FastAPI-2.0-009688?style=flat&logo=fastapi&logoColor=white" alt="FastAPI"/>
   <img src="https://img.shields.io/badge/LangGraph-%E2%9A%99%EF%B8%8F-blueviolet?style=flat" alt="LangGraph"/>
@@ -11,6 +15,8 @@
 </p>
 
 **TMed-QA** is an **Agentic Corrective Retrieval-Augmented Generation (CRAG)** web application designed for Traditional Vietnamese Medicine (Y học Cổ truyền - YHCT). Built on **LangGraph**, **FastAPI**, and **Sentence-Transformers (`vietnamese-sbert`)**, the system self-evaluates retrieved evidence, dynamically rewrites queries or falls back to web search when local context is insufficient, and generates clinical answers strictly grounded in verified textbooks.
+
+To try it locally, follow [Installation & Setup](#installation--setup), then run [the web app](#running-the-application).
 
 ---
 
@@ -167,16 +173,16 @@ flowchart TD
 ## Project Structure
 
 ```text
-a:/TMed-QA/
-├── app.py                     # Primary WSGI runner (FastAPI default, --gradio flag)
+TMed-QA/
+├── app.py                     # ASGI web entry point (FastAPI by default, or --gradio)
 ├── main.py                    # Terminal CLI runner
 ├── index.html                 # Modern Clinical Web Application (SPA entrypoint)
 ├── style.css                  # Design system tokens, flex layout, dark/light themes
 ├── app.js                     # Web client controller (Chat, Evidence, Source inventory)
 ├── evaluation.py              # LLM-as-a-Judge benchmark harness
 ├── benchmark_results.json     # Empirical evaluation report and score register
-├── logo/                      # Official SVG and PNG branding assets
-├── data/                      # Standardized YHCT textbook corpus (.docx)
+├── logo/                      # TMed-QA logo (PNG)
+├── Data/                      # Standardized YHCT textbook corpus (.docx)
 ├── database/                  # Persistent ChromaDB vector storage directory
 ├── user_sources/              # Dynamic uploaded user documents storage
 ├── static/                    # Synchronized static mirror for web server deployment
@@ -205,70 +211,82 @@ a:/TMed-QA/
 
 ## Installation & Setup
 
-### 1. Prerequisites
-- Python 3.10 or higher
-- Git
+### 1. Get the code
 
-### 2. Environment Setup
+Install Python 3.10 or later and Git. If you already have the project, open a terminal in the folder containing `app.py` and skip the clone.
+
 ```bash
-# Clone the repository
-git clone https://github.com/HungHiHung10/TMedQA---Agentic-Graph-CRAG.git
+git clone https://github.com/HungHiHung10/TMedQA---Agentic-Graph-CRAG.git TMed-QA
 cd TMed-QA
+```
 
-# Create and activate virtual environment
+### 2. Install dependencies
+
+**Windows (PowerShell):**
+
+```powershell
 python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
-# Windows
-.venv\Scripts\activate
+**Linux / macOS:**
 
-# Linux / macOS
+```bash
+python3 -m venv .venv
 source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 3. Configuration (.env)
-Create a `.env` file in the project root:
+
+Create `.env` next to `app.py` if it does not already exist. This quickstart uses Groq for answer generation and in-memory retrieval with hashing embeddings, so no local model download or GPU is needed. Replace both Groq placeholders with your API key and a model ID available to your account. Keep `.env` out of Git.
 
 ```ini
-# Server Configuration
-PORT=7860
-HOST=127.0.0.1
-
-# Vector Store Backend ('chroma' or 'memory')
-VECTOR_STORE_BACKEND=chroma
-
-# Primary LLM Provider: 'groq' or 'gemini'
 LLM_PROVIDER=groq
-GROQ_API_KEY=gsk_your_groq_api_key_here
-GROQ_MODEL=qwen/qwen3.8-27b
-
-# Fallback LLM Provider (Optional)
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
-LLM_PROVIDER_CHAIN=groq,gemini
-
-# Embedding Model
-EMBEDDING_MODEL_NAME=keepitreal/vietnamese-sbert
+GROQ_API_KEY=replace_with_your_groq_api_key
+GROQ_MODEL=replace_with_your_groq_model_id
+EMBEDDING_BACKEND=hashing
+VECTOR_STORE_BACKEND=memory
+ENABLE_WEB_SEARCH=false
 ```
+
+For Gemini instead, set `LLM_PROVIDER=gemini` and provide `GEMINI_API_KEY` and `GEMINI_MODEL`. You can open the UI without an API key, but the chat needs a configured provider. Restart the app after changing `.env`.
 
 ---
 
 ## Running the Application
 
-### Modern Clinical Web App (Recommended)
-Launches the high-performance FastAPI web server serving the modern responsive SPA:
+### Web App (Recommended)
+
+From the project folder, run the command for your platform:
+
+```powershell
+.\.venv\Scripts\python.exe app.py
+```
+
+On Linux / macOS, with the virtual environment activated:
+
 ```bash
 python app.py
 ```
-Open **`http://127.0.0.1:7860`** in your browser.
+Leave the terminal running and open [http://127.0.0.1:7860](http://127.0.0.1:7860). To test the full pipeline, send a question about the indexed textbooks, such as **“Chứng tí là gì?”**
+
+If port 7860 is already in use, set `PORT` in your terminal before starting the web app:
+
+```powershell
+$env:PORT = "7861"
+.\.venv\Scripts\python.exe app.py
+```
+
+On Linux / macOS, run `PORT=7861 python app.py`. Then open [http://127.0.0.1:7861](http://127.0.0.1:7861).
 
 ### Alternative Gradio Interface
-If you prefer the original Gradio block interface:
-```bash
-python app.py --gradio
+
+```powershell
+.\.venv\Scripts\python.exe app.py --gradio
 ```
+
+On Linux / macOS, run `python app.py --gradio`. Open the local URL printed in the terminal. If you need to choose its port, set `GRADIO_SERVER_PORT` instead of `PORT`. If it prints `0.0.0.0`, use `127.0.0.1` with the same port in your browser.
 
 ---
 
@@ -355,9 +373,9 @@ To run on cloud GPU/CPU instances, access our maintained notebooks:
 * **Missing UI Updates in Browser**:
   Web browsers aggressively cache static assets. Use **`Ctrl + F5`** (Hard Reload) to immediately pull fresh layouts. The FastAPI server is configured with `Cache-Control: no-cache`.
 * **Slow First Query on CPU**:
-  The first query initializes `keepitreal/vietnamese-sbert` in RAM. Subsequent queries leverage the `@lru_cache` retriever for sub-second retrieval.
+  The first query may build the document index. With `EMBEDDING_BACKEND=huggingface`, it may also download and load the embedding model. Use `EMBEDDING_BACKEND=hashing` for a quick local smoke test or to bypass Keras/Transformers compatibility errors in the embedding path.
 * **Vector Store Persistence**:
-  Set `VECTOR_STORE_BACKEND=chroma` in `.env` to reuse persistent indexes on disk rather than re-embedding on process restart.
+  Set `VECTOR_STORE_BACKEND=chroma` in `.env` to reuse an index on disk. If you change embedding backends or models, rebuild the index before querying it.
 
 ---
 

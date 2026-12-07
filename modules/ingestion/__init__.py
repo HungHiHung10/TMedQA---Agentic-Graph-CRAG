@@ -1,1 +1,1 @@
-"""Document loading, source management, and chunking."""
+"""Document loading, source management, and data chunking."""
