@@ -9,7 +9,19 @@ const API_BASE = window.location.protocol.startsWith('http')
     : 'http://127.0.0.1:7860';
 
 // State Management
+function getOrCreateSessionId() {
+    let sid = localStorage.getItem('tmed_session_id');
+    if (!sid) {
+        sid = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('tmed_session_id', sid);
+    }
+    return sid;
+}
+
 const state = {
+    sessionId: getOrCreateSessionId(),
     chatHistory: [],
     retrievedEvidence: [],
     sourcesList: [],
@@ -100,6 +112,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Fetch initial data
     loadSystemInfo();
     loadSources();
+    restoreSessionHistory();
 });
 
 // ==========================================================================
@@ -112,7 +125,6 @@ function initTheme() {
         state.theme = state.theme === 'light' ? 'dark' : 'light';
         DOM.body.setAttribute('data-theme', state.theme);
         localStorage.setItem('tmed_theme', state.theme);
-        showToast(`Đã chuyển sang chế độ ${state.theme === 'dark' ? 'Tối' : 'Sáng'}`, 'info');
     });
 }
 
@@ -249,8 +261,17 @@ function initChatHandlers() {
     });
 
     // Clear chat
-    DOM.btnClearChat.addEventListener('click', () => {
+    DOM.btnClearChat.addEventListener('click', async () => {
         if (confirm('Bạn có chắc muốn xóa toàn bộ lịch sử trò chuyện hiện tại?')) {
+            try {
+                await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(state.sessionId)}`, {
+                    method: 'DELETE',
+                });
+            } catch (err) {
+                console.warn('Could not clear server session:', err);
+            }
+            localStorage.removeItem('tmed_session_id');
+            state.sessionId = getOrCreateSessionId();
             state.chatHistory = [];
             state.retrievedEvidence = [];
             DOM.messagesList.innerHTML = '';
@@ -275,6 +296,8 @@ async function handleChatSubmit() {
     if (DOM.welcomeCard) DOM.welcomeCard.style.display = 'none';
     if (DOM.emptyChatHero) DOM.emptyChatHero.style.display = 'none';
 
+    const priorHistory = state.chatHistory.slice(-8);
+
     // Append User Message Bubble
     appendMessageBubble('user', message);
     state.chatHistory.push({ role: 'user', content: message });
@@ -290,7 +313,8 @@ async function handleChatSubmit() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 message: message,
-                history: state.chatHistory,
+                session_id: state.sessionId,
+                history: priorHistory,
             }),
         });
 
@@ -303,12 +327,17 @@ async function handleChatSubmit() {
         const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 
         // Append Bot Message Bubble
-        appendMessageBubble('bot', data.answer, elapsedSec);
+        const isVerified = data.verified !== undefined
+            ? Boolean(data.verified)
+            : (!data.is_chitchat && Array.isArray(data.sources) && data.sources.length > 0);
+        appendMessageBubble('bot', data.answer, elapsedSec, isVerified);
         state.chatHistory.push({ role: 'assistant', content: data.answer });
 
-        // Update Evidence Drawer
-        state.retrievedEvidence = data.sources || [];
-        updateEvidencePanel(state.retrievedEvidence, data.status || `Hoàn thành trong ${elapsedSec}s`);
+        // Update Evidence Drawer (don't overwrite with empty state on casual chit-chat)
+        if (!data.is_chitchat) {
+            state.retrievedEvidence = data.sources || [];
+            updateEvidencePanel(state.retrievedEvidence, data.status || `Hoàn thành trong ${elapsedSec}s`);
+        }
 
     } catch (error) {
         console.error('Chat error:', error);
@@ -319,7 +348,7 @@ async function handleChatSubmit() {
     }
 }
 
-function appendMessageBubble(role, content, elapsed = null) {
+function appendMessageBubble(role, content, elapsed = null, verified = true) {
     const row = document.createElement('div');
     row.className = `message-row ${role}`;
 
@@ -351,9 +380,14 @@ function appendMessageBubble(role, content, elapsed = null) {
         metaBar.className = 'msg-meta-bar';
 
         if (elapsed) {
-            metaBar.innerHTML += `<span class="meta-time"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: -1px; margin-right: 3px;"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>${elapsed}s</span> &bull; `;
+            metaBar.innerHTML += `<span class="meta-time"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: -1px; margin-right: 3px;"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>${elapsed}s</span>`;
+            if (verified) {
+                metaBar.innerHTML += ` &bull; `;
+            }
         }
-        metaBar.innerHTML += `<span>Agentic CRAG Verified</span>`;
+        if (verified) {
+            metaBar.innerHTML += `<span>Agentic CRAG Verified</span>`;
+        }
 
         const copyBtn = document.createElement('button');
         copyBtn.className = 'copy-msg-btn';
@@ -529,7 +563,7 @@ function initDropZone() {
 }
 
 function handleSelectedFiles(fileList) {
-    const validExts = ['.docx', '.txt', '.md'];
+    const validExts = ['.pdf', '.docx', '.txt', '.md'];
     for (let i = 0; i < fileList.length; i++) {
         const file = fileList[i];
         const ext = '.' + file.name.split('.').pop().toLowerCase();
@@ -538,7 +572,7 @@ function handleSelectedFiles(fileList) {
                 state.stagedFiles.push(file);
             }
         } else {
-            showToast(`Bỏ qua tệp ${file.name}: Chỉ hỗ trợ .docx, .txt, .md`, 'error');
+            showToast(`Bỏ qua tệp ${file.name}: Chỉ hỗ trợ .pdf, .docx, .txt, .md`, 'error');
         }
     }
     renderStagedFiles();
@@ -748,7 +782,7 @@ async function handleRebuildStore() {
         const data = await response.json();
 
         DOM.rebuildStatusMsg.textContent = data.message || 'Tái lập thành công!';
-        DOM.statusText.textContent = 'CRAG Sẵn sàng';
+        DOM.statusText.textContent = 'Active';
         showToast(data.message || 'Tái lập hoàn tất!', 'success');
         loadSources();
 
@@ -764,15 +798,48 @@ async function handleRebuildStore() {
 // System Info & Specs
 // ==========================================================================
 
+async function restoreSessionHistory() {
+    try {
+        const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(state.sessionId)}`);
+        if (!response.ok) return;
+        const data = await response.json();
+        const messages = data.messages || [];
+        if (messages.length === 0) return;
+
+        if (DOM.welcomeCard) DOM.welcomeCard.style.display = 'none';
+        if (DOM.emptyChatHero) DOM.emptyChatHero.style.display = 'none';
+        state.chatHistory = [];
+        let lastSources = [];
+        messages.forEach(msg => {
+            const role = msg.role === 'user' ? 'user' : 'bot';
+            appendMessageBubble(role, msg.content);
+            state.chatHistory.push({ role: msg.role, content: msg.content });
+            if (msg.role === 'assistant' && Array.isArray(msg.sources) && msg.sources.length > 0) {
+                lastSources = msg.sources;
+            }
+        });
+        if (lastSources.length > 0) {
+            state.retrievedEvidence = lastSources;
+            updateEvidencePanel(lastSources, `Đã khôi phục ${messages.length / 2} lượt hội thoại`);
+        }
+    } catch (err) {
+        console.warn('Could not restore session history:', err);
+    }
+}
+
 async function loadSystemInfo() {
     try {
         const response = await fetch(`${API_BASE}/api/system/info`);
         if (response.ok) {
             const data = await response.json();
-            if (DOM.specEmbedding) DOM.specEmbedding.textContent = data.embedding_model || 'BAAI/bge-m3';
+            if (DOM.specEmbedding) DOM.specEmbedding.textContent = data.embedding_model || 'keepitreal/vietnamese-sbert';
             if (DOM.specLlm) DOM.specLlm.textContent = `${data.llm_provider.toUpperCase()} (${data.llm_model})`;
-            if (DOM.specParams) DOM.specParams.textContent = `Top-K = ${data.retrieval_k || 3} | Hybrid Thresh = 0.3`;
-            DOM.statusText.textContent = 'CRAG Sẵn sàng';
+            if (DOM.specParams) {
+                const reranker = data.reranker_model || 'AITeamVN/Vietnamese_Reranker';
+                const thresh = data.reranker_threshold != null ? data.reranker_threshold : 0.25;
+                DOM.specParams.textContent = `Top-K = ${data.retrieval_k || 4} | Reranker: ${reranker} (>= ${thresh})`;
+            }
+            DOM.statusText.textContent = 'Active';
         }
     } catch (err) {
         console.warn('System info unreachable:', err);

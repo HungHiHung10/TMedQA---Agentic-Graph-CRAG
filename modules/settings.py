@@ -23,17 +23,21 @@ def _load_dotenv(path: Path) -> None:
 
 
 def _data_file(pattern: str) -> str:
-    matches = sorted(DATA_DIR.glob(pattern))
-    if matches:
-        return str(matches[0])
-    return str(DATA_DIR / pattern.replace("*", ""))
+    for search_dir in (DATA_DIR / "ocr", DATA_DIR):
+        if search_dir.exists():
+            matches = sorted(search_dir.glob(pattern))
+            if matches:
+                return str(matches[0])
+    return str(DATA_DIR / "ocr" / pattern.replace("*", ""))
 
 
 _load_dotenv(BASE_DIR / ".env")
 
 # --- MODEL CONFIG ---
-EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "BAAI/bge-m3")
-RERANKER_MODEL_NAME = os.getenv("RERANKER_MODEL_NAME", "BAAI/bge-reranker-base")
+EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "keepitreal/vietnamese-sbert")
+RERANKER_MODEL_NAME = os.getenv("RERANKER_MODEL_NAME", "AITeamVN/Vietnamese_Reranker")
+RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "512"))
+VECTOR_STORE_BACKEND = os.getenv("VECTOR_STORE_BACKEND", "auto").strip().lower()
 
 # API-backed LLM config. Values default to the provider chain declared in .env.
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openrouter").strip().lower()
@@ -81,6 +85,8 @@ LLM_API_PROVIDERS = {
 
 # --- PATHS ---
 DATA_DIR = BASE_DIR / "Data"
+EMBEDDING_ARTIFACTS_DIR = Path(os.getenv("EMBEDDING_ARTIFACTS_DIR", str(DATA_DIR / "embedding")))
+EMBEDDING_RUN_DIR = os.getenv("EMBEDDING_RUN_DIR", "").strip()
 CHROMA_DB_DIR = os.getenv("CHROMA_DB_DIR", str(BASE_DIR / "database"))
 USER_SOURCES_DIR = Path(os.getenv("USER_SOURCES_DIR", str(BASE_DIR / "user_sources")))
 
@@ -96,6 +102,28 @@ FILES = {
 # --- PARAMETERS ---
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
-RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "3"))
-SIMILARITY_THRESHOLD = 0.3
-HYBRID_SCORE_THRESHOLD = 0.5
+RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "4"))
+RERANK_CANDIDATE_K = int(os.getenv("RERANK_CANDIDATE_K", "12"))
+RRF_CANDIDATE_K = int(os.getenv("RRF_CANDIDATE_K", "30"))
+SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.3"))
+RERANKER_SCORE_THRESHOLD = float(os.getenv("RERANKER_SCORE_THRESHOLD", "0.25"))
+HYBRID_SCORE_THRESHOLD = RERANKER_SCORE_THRESHOLD
+
+# --- PDF OCR (OpenRouter Vision) ---
+OPENROUTER_VISION_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "OPENROUTER_VISION_MODELS",
+        "google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free,openrouter/free",
+    ).split(",")
+    if m.strip()
+]
+PDF_OCR_DPI = int(os.getenv("PDF_OCR_DPI", "150"))
+PDF_MIN_TEXT_CHARS = int(os.getenv("PDF_MIN_TEXT_CHARS", "80"))
+PDF_OCR_MAX_PAGES = int(os.getenv("PDF_OCR_MAX_PAGES", "25"))
+
+# --- CONVERSATIONAL MEMORY (Redis Hot + SQLite Cold) ---
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0").strip()
+REDIS_MEMORY_TTL = int(os.getenv("REDIS_MEMORY_TTL", "86400"))
+MEMORY_DB_PATH = Path(os.getenv("MEMORY_DB_PATH", str(BASE_DIR / "memory.sqlite3")))
+MEMORY_WINDOW_TURNS = int(os.getenv("MEMORY_WINDOW_TURNS", "4"))

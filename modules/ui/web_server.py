@@ -1,8 +1,14 @@
 import os
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_TORCH", "1")
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,30 +18,40 @@ from pydantic import BaseModel
 
 from modules.ingestion.sources import (
     SUPPORTED_USER_SOURCE_EXTS,
+    delete_uploaded_file,
     deleted_sources,
     list_sources,
     restore_source,
     safe_filename,
     uploaded_names,
 )
-from modules.rag.service import answer_question as run_question, clear_retriever, rebuild_store
+from modules.memory.store import get_memory_store
+from modules.rag.service import (
+    answer_question as run_question,
+    clear_retriever,
+    get_store_info,
+    rebuild_store,
+)
 from modules.settings import (
     BASE_DIR,
     EMBEDDING_MODEL_NAME,
+    LLM_API_PROVIDERS,
     LLM_MODEL,
     LLM_PROVIDER,
+    RERANK_CANDIDATE_K,
+    RERANKER_MODEL_NAME,
+    RERANKER_SCORE_THRESHOLD,
     RETRIEVAL_K,
     USER_SOURCES_DIR,
 )
 from modules.ui.formatting import (
     finalize_answer,
-    format_retrieved_sources,
+    is_pure_abstention,
     preview,
     section_label,
     source_label,
     source_type,
 )
-from modules.ui.handlers import delete_source as handler_delete_source
 
 STATIC_DIR = BASE_DIR / "static"
 LOGO_PATH = BASE_DIR / "logo" / "TMed-QA.png"
@@ -53,6 +69,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: str
+    session_id: Optional[str] = None
     history: Optional[List[Dict[str, str]]] = None
 
 
@@ -69,15 +86,42 @@ async def get_brand_logo():
 
 @app.get("/api/system/info")
 async def get_system_info():
+    store_info = get_store_info()
+    provider_cfg = LLM_API_PROVIDERS.get(LLM_PROVIDER, {})
+    active_llm_model = os.getenv(provider_cfg.get("model_env", ""), "").strip() or LLM_MODEL or "Auto"
     return {
         "title": "TMed-QA",
-        "description": "Agentic Graph Correctness RAG (CRAG) Medical Assistant",
+        "description": "Agentic Corrective RAG (CRAG) Medical Assistant (Hybrid RRF + Cross-Encoder Reranker)",
         "embedding_model": EMBEDDING_MODEL_NAME,
+        "reranker_model": os.getenv("RERANKER_MODEL_NAME", RERANKER_MODEL_NAME),
+        "reranker_threshold": float(os.getenv("RERANKER_SCORE_THRESHOLD", str(RERANKER_SCORE_THRESHOLD))),
+        "rerank_candidate_k": int(os.getenv("RERANK_CANDIDATE_K", str(RERANK_CANDIDATE_K))),
         "llm_provider": LLM_PROVIDER,
-        "llm_model": LLM_MODEL or "Auto",
-        "retrieval_k": RETRIEVAL_K,
+        "llm_model": active_llm_model,
+        "retrieval_k": int(os.getenv("RETRIEVAL_K", str(RETRIEVAL_K))),
+        "vector_store_backend": store_info["vector_store_backend"],
+        "embedding_run_id": store_info["embedding_run_id"],
+        "chunk_count": store_info["chunk_count"],
+        "memory_backend": get_memory_store().backend_summary,
         "status": "online",
     }
+
+
+@app.get("/api/sessions")
+async def api_list_sessions(limit: int = 20):
+    return {"sessions": get_memory_store().list_sessions(limit=limit)}
+
+
+@app.get("/api/sessions/{session_id}")
+async def api_get_session(session_id: str):
+    messages = get_memory_store().get_session_history(session_id)
+    return {"session_id": session_id, "messages": messages}
+
+
+@app.delete("/api/sessions/{session_id}")
+async def api_delete_session(session_id: str):
+    get_memory_store().clear_session(session_id)
+    return {"status": "cleared", "session_id": session_id}
 
 
 @app.post("/api/chat")
@@ -86,31 +130,79 @@ async def api_chat(req: ChatRequest):
     if not question:
         raise HTTPException(status_code=400, detail="Vui lòng nhập câu hỏi.")
 
-    try:
-        result, elapsed = run_question(question)
-        documents = result.get("documents", [])
-        final_answer = finalize_answer(question, result.get("generation", ""), documents)
+    session_id = (req.session_id or "").strip() or uuid.uuid4().hex
+    memory = get_memory_store()
 
-        formatted_docs = []
-        for index, doc in enumerate(documents, start=1):
-            metadata = getattr(doc, "metadata", {}) or {}
-            content = getattr(doc, "page_content", str(doc)) or ""
-            formatted_docs.append({
-                "id": index,
-                "type": source_type(metadata),
-                "source": source_label(metadata),
-                "section": section_label(metadata),
-                "preview": preview(content, limit=280),
-                "content": content,
-                "chars": len(content),
-            })
+    try:
+        result, elapsed = run_question(question, session_id=session_id, history=req.history)
+        is_chitchat = bool(result.get("is_chitchat", False))
+        raw_generation = result.get("generation", "")
+        documents = [] if is_chitchat else (result.get("documents", []) or [])
+        reranker_used = bool(result.get("reranker_used", False))
+        standalone_query = result.get("standalone_question") or question
+        web_search_used = result.get("web_search_needed") == "Yes"
+
+        if is_chitchat:
+            final_answer = raw_generation.strip()
+            formatted_docs = []
+            top_rerank_score = None
+            verified = False
+            status_text = f"Hoàn thành trong {elapsed:.2f}s | Giao tiếp thông thường"
+        else:
+            abstained = is_pure_abstention(raw_generation)
+            if abstained:
+                documents = []
+            final_answer = finalize_answer(question, raw_generation, documents)
+
+            formatted_docs = []
+            top_rerank_score = None
+            for index, doc in enumerate(documents, start=1):
+                metadata = getattr(doc, "metadata", {}) or {}
+                content = getattr(doc, "page_content", str(doc)) or ""
+                r_score = metadata.get("rerank_score")
+                if index == 1 and r_score is not None:
+                    top_rerank_score = float(r_score)
+                score = r_score if r_score is not None else metadata.get("rrf_score")
+                formatted_docs.append({
+                    "id": index,
+                    "type": source_type(metadata),
+                    "source": source_label(metadata),
+                    "section": section_label(metadata),
+                    "preview": preview(content, limit=280),
+                    "content": content,
+                    "chars": len(content),
+                    "score": score,
+                    "rerank_score": r_score,
+                    "rrf_score": metadata.get("rrf_score"),
+                })
+            verified = bool(formatted_docs) and not abstained
+            mode_label = "Reranker" if reranker_used else "RRF Fallback"
+            status_text = f"Hoàn thành trong {elapsed:.1f}s | {len(formatted_docs)} minh chứng ({mode_label})"
+
+        memory.save_turn(
+            session_id=session_id,
+            user_message=question,
+            assistant_message=final_answer,
+            standalone_query=standalone_query,
+            sources=formatted_docs,
+            top_rerank_score=top_rerank_score,
+            reranker_used=reranker_used,
+            web_search_used=web_search_used,
+            elapsed_sec=elapsed,
+        )
 
         return {
+            "session_id": session_id,
+            "standalone_query": standalone_query,
+            "memory_backend": memory.backend_summary,
+            "is_chitchat": is_chitchat,
+            "verified": verified,
             "answer": final_answer,
-            "raw_generation": result.get("generation", ""),
+            "raw_generation": raw_generation,
             "elapsed": round(elapsed, 2),
+            "reranker_used": reranker_used,
             "sources": formatted_docs,
-            "status": f"Hoàn thành trong {elapsed:.1f}s | Đã truy xuất {len(documents)} minh chứng",
+            "status": status_text,
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Lỗi xử lý câu hỏi: {exc}")
@@ -183,7 +275,9 @@ async def api_delete_source(req: DeleteSourceRequest):
     if not filename:
         raise HTTPException(status_code=400, detail="Tên tệp không được để trống.")
 
-    rows, status_msg, choices = handler_delete_source(filename)
+    deleted, status_msg = delete_uploaded_file(filename)
+    if deleted:
+        clear_retriever()
     return {
         "status": status_msg,
         "sources": list_sources(),
@@ -212,9 +306,6 @@ if STATIC_DIR.exists():
 @app.get("/style.css")
 async def get_style_css():
     headers = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
-    root_css = BASE_DIR / "style.css"
-    if root_css.exists():
-        return FileResponse(root_css, media_type="text/css", headers=headers)
     css_file = STATIC_DIR / "style.css"
     if css_file.exists():
         return FileResponse(css_file, media_type="text/css", headers=headers)
@@ -224,9 +315,6 @@ async def get_style_css():
 @app.get("/app.js")
 async def get_app_js():
     headers = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
-    root_js = BASE_DIR / "app.js"
-    if root_js.exists():
-        return FileResponse(root_js, media_type="application/javascript", headers=headers)
     js_file = STATIC_DIR / "app.js"
     if js_file.exists():
         return FileResponse(js_file, media_type="application/javascript", headers=headers)
@@ -243,10 +331,7 @@ async def get_favicon():
 @app.get("/")
 async def root_index():
     headers = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
-    root_index = BASE_DIR / "index.html"
-    if root_index.exists():
-        return FileResponse(root_index, headers=headers)
     static_index = STATIC_DIR / "index.html"
     if static_index.exists():
         return FileResponse(static_index, headers=headers)
-    return JSONResponse({"message": "TMed-QA API Server Running. index.html not found."})
+    return JSONResponse({"message": "TMed-QA API Server Running. static/index.html not found."})

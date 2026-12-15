@@ -6,7 +6,7 @@ from modules.settings import FILES, USER_SOURCES_DIR
 from modules.ingestion.loaders import load_document_text
 from modules.ingestion.splitters import SOURCE_NAMES, split_sections
 
-SUPPORTED_USER_SOURCE_EXTS = {".docx", ".txt", ".md"}
+SUPPORTED_USER_SOURCE_EXTS = {".docx", ".txt", ".md", ".pdf"}
 DELETED_USER_SOURCES_FILE = USER_SOURCES_DIR / ".deleted_sources.txt"
 
 
@@ -87,6 +87,33 @@ def split_uploads():
             print(f"[WARNING] Could not process uploaded source {path_obj.name}: {exc}")
 
     return chunks
+
+
+def delete_uploaded_file(filename: str) -> tuple[bool, str]:
+    filename = (filename or "").strip()
+    if not filename:
+        return False, "Choose an uploaded source to delete."
+
+    safe_name = Path(filename).name
+    target = USER_SOURCES_DIR / safe_name
+    try:
+        source_dir = USER_SOURCES_DIR.resolve()
+        target_path = target.resolve()
+        if target_path.parent != source_dir:
+            raise ValueError("Invalid uploaded source path.")
+        if target_path.suffix.lower() not in SUPPORTED_USER_SOURCE_EXTS:
+            raise ValueError("Only uploaded .docx, .txt, .md, and .pdf files can be deleted.")
+        if not target_path.exists():
+            return False, f"Uploaded source not found: {safe_name}"
+
+        target_path.unlink()
+        return True, f"Deleted uploaded source: {safe_name}. Retriever cache cleared."
+    except Exception as exc:
+        mark_deleted(safe_name)
+        return (
+            True,
+            f"Removed uploaded source from active index: {safe_name}. Physical delete was blocked: {exc}",
+        )
 
 
 def list_sources():

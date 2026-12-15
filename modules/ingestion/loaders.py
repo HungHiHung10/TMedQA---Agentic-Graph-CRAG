@@ -35,6 +35,10 @@ def load_document_text(path: str) -> str:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".docx":
         return Docx2txtLoader(path).load()[0].page_content
+    if ext == ".pdf":
+        from modules.ingestion.pdf_ocr import extract_pdf_text
+
+        return extract_pdf_text(path)
     if ext in {".txt", ".md"}:
         return read_text_source(path)
     raise ValueError(f"Unsupported source file type: {ext}")
@@ -42,4 +46,3 @@ def load_document_text(path: str) -> str:
 
 load_source_text = load_document_text
 _load_source_text = load_document_text
-

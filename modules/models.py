@@ -174,6 +174,16 @@ def load_llm():
     return _api_llm(max_tokens=2048, purpose="generation")
 
 
+def load_planner_llm():
+    planner_model = os.getenv("PLANNER_MODEL", "").strip()
+    if planner_model:
+        model = _chat_model(LLM_PROVIDER, max_tokens=400, model_override=planner_model)
+        if model is not None:
+            print(f"[INIT] Using dedicated Planner LLM: {LLM_PROVIDER}:{planner_model}")
+            return model
+    return _api_llm(max_tokens=400, purpose="planner")
+
+
 def load_judge():
     return _api_llm(max_tokens=256, purpose="judge")
 # Backward-compatible names for older imports.

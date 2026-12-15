@@ -1,0 +1,210 @@
+﻿method,rank,score,chunk_id,source,heading_path,text
+BM25,1,25.747758865356445,0bdecc563e0d183108d65cd96201cd7bafbfcf03c719f5af18b0c0744a269ffc,2010. Noi Khoa YHCT - GS Hoang Bao Chau. NXB Thoi Dai.docx,['Ế CÁCH. PHIÊN VỊ.'],"Ế CÁCH. PHIÊN VỊ.
+
+Ế cách, phiên vị là những bệnh do vị không bình thường;
+
+và vị khí không giáng. Ế là khi ăn uống, khí đột nhiên bị tắc
+
+trở, thức ăn xuống rất khó khăn. Cách là thức ăn nuốt qua
+
+họng rồi, song không xuống vị được phải nôn ra. Phiên vị là
+
+thức ăn đã vào dạ dày rồi, xong không xuống ruột được, cho
+
+nên ăn vào buổi sáng thì buổi chiều tối nôn ra, ăn buổi
+
+chiều tối thì sớm hôm sau nôn ra.
+
+__________"
+BM25,2,20.38161277770996,953982d7e9079fa18b8f8a217c16f3493ecec78536ea50a238e5285394b5ac05,noi-khoa-y-hoc-co-truyen.docx,['2. BIỆN CHÚNG'],"trắng, chứng phiên vị nặng thì giai đoạn cuối cùng sẽ thấy những chứng
+
+trạng đại tiện không thông, tiểu tiện ngắn mà ít, hình thể gầy mòn.
+
+""Phản vị"" và ""ế cách"" đều có hiện tượng nôn mửa, nhưng ""ế cách"" là
+
+chất ăn uống không vào được trong dạ dày mà mửa ra ngay, còn ""phản vị""
+
+là thức ăn đã vào dạ dày lưu lại hồi lâu rồi sau đó mới nôn ra, nên căn cứ
+
+vào đó để phân biệt chứng trạng."
+BM25,3,17.75208854675293,8055ac9a55460cb9110ab7a18e0cfd2d610776fedcb0232e3ab5ec061dc4fdd3,2010. Noi Khoa YHCT - GS Hoang Bao Chau. NXB Thoi Dai.docx,"['CHỨNG TRỊ', '3. Phiên vị do âm bất túc khí âm hư (giai đoạn']","3. Phiên vị do âm bất túc khí âm hư (giai đoạn
+
+tiếp)
+
+Triệu chứng: Môi khô, mồm khô ráo, ỉa khó, lưỡi đỏ, nôn
+
+nhiều, mạch tế.
+
+Phép điều trị: Ích khí sinh tân, giáng nghịch hòa vị.
+
+Phương thuốc: Đại bán hạ thang (Kim quỹ yếu lược).
+
+Bán hạ 2đc Nhân sâm 3đc Mật trắng 1đc
+
+Ý nghĩa: Nhân sâm để ích khí sinh tân; Mật để hòa vị;
+
+Bán hạ để hóa đờm giáng nghịch chỉ nôn.
+
+Về ăn uống: Giản minh trung y nội khoa học có ghi:
+
+Ở bệnh nhân ế cách hoặc phiên vị, nếu uống thuốc mà
+
+đỡ thì chỉ nên dùng Nhân sâm, Trần bì, Gạo đỏ cũ (lão"
+BM25,4,16.759471893310547,0d939bc6296a3d3a81d9c6002f7f721b009606b246880866144946f416961b56,noi-khoa-y-hoc-co-truyen.docx,['Ế CÁCH'],"Ế CÁCH
+
+Phụ: Phản vị
+
+""Ế"" là khi nuốt vào nghẹn mà không xuôi, ""cách"" là chỗ hung bị trở
+
+ngại, ăn uống không xuống, nhưng chứng cách lúc đầu thường thấy nuốt vào
+
+khó khăn, vì thế đều gọi luôn là ế cách, sự thực thì cũng là một chứng bệnh.
+
+Thiên ""Thông bình hư thực luận"" sách ""Nội kinh"" nói: ""Hung cách bị
+
+tắc bế thì trên dưới không thông"" đó tức là chỉ vào chứng ế cách thiên ""Âm
+
+dương biệt luận"" lại nói:"" Tam dương kết (kinh túc thái dương bàng quang,
+
+thủ thái dương tiểu trường) là nguyên nhân sinh ra bệnh này. Sau đó sách
+
+""Chư bệnh nguyên hậu"" của Sào Thị thì có tên gọi về chứng ế là ""tư"", ""ưu"","
+BM25,5,16.58739471435547,b652f959c45417e1c15a1dbda20680fb11242982e11744b743874c919ed2c9f4,noi-khoa-y-hoc-co-truyen.docx,['Ế CÁCH'],"""Chư bệnh nguyên hậu"" của Sào Thị thì có tên gọi về chứng ế là ""tư"", ""ưu"",
+
+""khí"", ""thực"", ""lao"" người sau lại chia làm 5 chứng cách là ""khí"", ""huyết"",
+
+""đờm"", ""hoả"", ""thực"". Nhưng nói tóm lại thì tân dịch và huyết suy kém, vị
+
+quản khô ráo, khí huyết ứ kết lại làm cho đồ ăn không xuống được, là
+
+nguyên nhân chủ yếu gây ra bệnh này."
+Dense,1,0.48551639914512634,0d939bc6296a3d3a81d9c6002f7f721b009606b246880866144946f416961b56,noi-khoa-y-hoc-co-truyen.docx,['Ế CÁCH'],"Ế CÁCH
+
+Phụ: Phản vị
+
+""Ế"" là khi nuốt vào nghẹn mà không xuôi, ""cách"" là chỗ hung bị trở
+
+ngại, ăn uống không xuống, nhưng chứng cách lúc đầu thường thấy nuốt vào
+
+khó khăn, vì thế đều gọi luôn là ế cách, sự thực thì cũng là một chứng bệnh.
+
+Thiên ""Thông bình hư thực luận"" sách ""Nội kinh"" nói: ""Hung cách bị
+
+tắc bế thì trên dưới không thông"" đó tức là chỉ vào chứng ế cách thiên ""Âm
+
+dương biệt luận"" lại nói:"" Tam dương kết (kinh túc thái dương bàng quang,
+
+thủ thái dương tiểu trường) là nguyên nhân sinh ra bệnh này. Sau đó sách
+
+""Chư bệnh nguyên hậu"" của Sào Thị thì có tên gọi về chứng ế là ""tư"", ""ưu"","
+Dense,2,0.47221964597702026,42629e1994a8a7eee328702ffe0f69793de8db9ebfdd6e9349f8b812ec38102b,noi-khoa-y-hoc-co-truyen.docx,['1. ĐIỀU TRỊ THEO Y HỌC CỔ TRUYỀN'],"1. ĐIỀU TRỊ THEO Y HỌC CỔ TRUYỀN
+
+Phân loại các thể bệnh và cách chữa của đông y cũng gần giống sự
+
+phân chia các giai đoạn, rối loạn thần kinh chức năng và cách chữa bệnh
+
+chủ yếu là dùng tâm lý liệu pháp và khôi phục lại sự cân bằng giữa hưng
+
+phấn và ức chế của vỏ não trong y học hiện đại."
+Dense,3,0.4554976224899292,2b6537653e5b2f0932013f527072ab9be1e8557c8033a4f38ed6c75b5f3f086d,noi-khoa-y-hoc-co-truyen.docx,"['LỤC BỆNH TRUYỀN BIẾN', '3. Phương pháp điều trị đúng hay không?']","nhưng trên lâm sàng thường thấy kinh chứng lẫn lộn mà thành ra ""hợp
+
+bệnh"" ""tinh bệnh"" nay đem quy luật truyền biến tính chất khác nhau trình
+
+bày sơ lược như sau:"
+Dense,4,0.4542968273162842,6f62e735dc0ba7ab0ba85aa07b368acdd889133e38abc43e90e9f79d517c8fed,noi-khoa-y-hoc-co-truyen.docx,['1. ĐIỀU TRỊ THEO Y HỌC CỔ TRUYỀN'],"Nhĩ châm: huyệt vùng vai gáy.
+
+Theo kết quả nghiên cứu của khoa nội II Viện Y học cổ truyền Trung
+
+ương đã điều trị 38 bệnh nhân viêm quanh khớp vai bằng nhĩ châm. Kết
+
+quả như sau:
+
+Loại tốt 24 bệnh nhân chiếm tỉ lệ 66%
+
+Loại khá 12 bệnh nhân chiếm tỉ lệ 31,6%
+
+Trung bình 1 bệnh nhân chiếm tỉ lệ 2,6%
+
+Kém 1 bệnh nhân chiếm tỉ lệ 2,6%"
+Dense,5,0.44403132796287537,a499014ac984008c562a5961a29a817e0647cbd9fe95657d88ac0fe678895fb1,nhi-khoa-y-hoc-co-truyen.docx,"['I. ĐẠI CƯƠNG', '1. Về y học hiện đại', '2.2. Biện chứng luận trị']","táo, mồ hôi không ra được, khô khát, co giật, uốn ván.
+
+Đó là sơ lược về kinh phong của ngũ tạng."
+"RRF(BM25,Dense)",1,0.032018442622950824,0d939bc6296a3d3a81d9c6002f7f721b009606b246880866144946f416961b56,noi-khoa-y-hoc-co-truyen.docx,['Ế CÁCH'],"Ế CÁCH
+
+Phụ: Phản vị
+
+""Ế"" là khi nuốt vào nghẹn mà không xuôi, ""cách"" là chỗ hung bị trở
+
+ngại, ăn uống không xuống, nhưng chứng cách lúc đầu thường thấy nuốt vào
+
+khó khăn, vì thế đều gọi luôn là ế cách, sự thực thì cũng là một chứng bệnh.
+
+Thiên ""Thông bình hư thực luận"" sách ""Nội kinh"" nói: ""Hung cách bị
+
+tắc bế thì trên dưới không thông"" đó tức là chỉ vào chứng ế cách thiên ""Âm
+
+dương biệt luận"" lại nói:"" Tam dương kết (kinh túc thái dương bàng quang,
+
+thủ thái dương tiểu trường) là nguyên nhân sinh ra bệnh này. Sau đó sách
+
+""Chư bệnh nguyên hậu"" của Sào Thị thì có tên gọi về chứng ế là ""tư"", ""ưu"","
+"RRF(BM25,Dense)",2,0.01639344262295082,0bdecc563e0d183108d65cd96201cd7bafbfcf03c719f5af18b0c0744a269ffc,2010. Noi Khoa YHCT - GS Hoang Bao Chau. NXB Thoi Dai.docx,['Ế CÁCH. PHIÊN VỊ.'],"Ế CÁCH. PHIÊN VỊ.
+
+Ế cách, phiên vị là những bệnh do vị không bình thường;
+
+và vị khí không giáng. Ế là khi ăn uống, khí đột nhiên bị tắc
+
+trở, thức ăn xuống rất khó khăn. Cách là thức ăn nuốt qua
+
+họng rồi, song không xuống vị được phải nôn ra. Phiên vị là
+
+thức ăn đã vào dạ dày rồi, xong không xuống ruột được, cho
+
+nên ăn vào buổi sáng thì buổi chiều tối nôn ra, ăn buổi
+
+chiều tối thì sớm hôm sau nôn ra.
+
+__________"
+"RRF(BM25,Dense)",3,0.016129032258064516,42629e1994a8a7eee328702ffe0f69793de8db9ebfdd6e9349f8b812ec38102b,noi-khoa-y-hoc-co-truyen.docx,['1. ĐIỀU TRỊ THEO Y HỌC CỔ TRUYỀN'],"1. ĐIỀU TRỊ THEO Y HỌC CỔ TRUYỀN
+
+Phân loại các thể bệnh và cách chữa của đông y cũng gần giống sự
+
+phân chia các giai đoạn, rối loạn thần kinh chức năng và cách chữa bệnh
+
+chủ yếu là dùng tâm lý liệu pháp và khôi phục lại sự cân bằng giữa hưng
+
+phấn và ức chế của vỏ não trong y học hiện đại."
+"RRF(BM25,Dense)",4,0.016129032258064516,953982d7e9079fa18b8f8a217c16f3493ecec78536ea50a238e5285394b5ac05,noi-khoa-y-hoc-co-truyen.docx,['2. BIỆN CHÚNG'],"trắng, chứng phiên vị nặng thì giai đoạn cuối cùng sẽ thấy những chứng
+
+trạng đại tiện không thông, tiểu tiện ngắn mà ít, hình thể gầy mòn.
+
+""Phản vị"" và ""ế cách"" đều có hiện tượng nôn mửa, nhưng ""ế cách"" là
+
+chất ăn uống không vào được trong dạ dày mà mửa ra ngay, còn ""phản vị""
+
+là thức ăn đã vào dạ dày lưu lại hồi lâu rồi sau đó mới nôn ra, nên căn cứ
+
+vào đó để phân biệt chứng trạng."
+"RRF(BM25,Dense)",5,0.015873015873015872,8055ac9a55460cb9110ab7a18e0cfd2d610776fedcb0232e3ab5ec061dc4fdd3,2010. Noi Khoa YHCT - GS Hoang Bao Chau. NXB Thoi Dai.docx,"['CHỨNG TRỊ', '3. Phiên vị do âm bất túc khí âm hư (giai đoạn']","3. Phiên vị do âm bất túc khí âm hư (giai đoạn
+
+tiếp)
+
+Triệu chứng: Môi khô, mồm khô ráo, ỉa khó, lưỡi đỏ, nôn
+
+nhiều, mạch tế.
+
+Phép điều trị: Ích khí sinh tân, giáng nghịch hòa vị.
+
+Phương thuốc: Đại bán hạ thang (Kim quỹ yếu lược).
+
+Bán hạ 2đc Nhân sâm 3đc Mật trắng 1đc
+
+Ý nghĩa: Nhân sâm để ích khí sinh tân; Mật để hòa vị;
+
+Bán hạ để hóa đờm giáng nghịch chỉ nôn.
+
+Về ăn uống: Giản minh trung y nội khoa học có ghi:
+
+Ở bệnh nhân ế cách hoặc phiên vị, nếu uống thuốc mà
+
+đỡ thì chỉ nên dùng Nhân sâm, Trần bì, Gạo đỏ cũ (lão"

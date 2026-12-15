@@ -167,14 +167,46 @@ class HybridRetriever:
 
     def invoke(self, question):
         query_embedding = self.embedding_model.embed_query(question)
+        # Extract named subjects before stopword removal (e.g. "cach" can be part of a name).
+        normalized = self._normalize(question).strip(" .?!")
+        match = re.match(r"^(?:trieu chung|bieu hien|dau hieu)(?: cua)? (.+)$", normalized)
+        subjects = []
+        if match:
+            topic = re.sub(r"\s+(?:la gi|nhu the nao)$", "", match[1])
+            subjects = [re.compile(r"\b" + re.escape(term.strip()) + r"\b")
+                        for term in re.split(r"\s+va\s+|,\s*", topic) if term.strip()]
         scored = []
+        matches = {}
+        lead_matches = {}
         for embedding, doc, normalized_doc in zip(self.embeddings, self.documents, self.normalized_documents):
             dense_score = self._similarity(query_embedding, embedding)
             lexical_score = self._lexical_score(question, normalized_doc)
             total_score = (lexical_score * 10.0) + dense_score
             scored.append((total_score, lexical_score, dense_score, doc))
+            if subjects:
+                matches[id(doc)] = {i for i, term in enumerate(subjects) if term.search(normalized_doc)}
+                lead = self._normalize(doc.page_content[:500])
+                lead_matches[id(doc)] = {i for i, term in enumerate(subjects) if term.search(lead)}
 
         scored.sort(key=lambda item: item[0], reverse=True)
+        focused = [item for item in scored if matches.get(id(item[-1]))]
+        if focused:
+            # Cover distinct subjects before diversifying sources or filling remaining slots.
+            remaining = set().union(*(matches[id(item[-1])] for item in focused))
+            selected = []
+            while remaining and len(selected) < self.k:
+                best = max(focused, key=lambda item: (
+                    len(lead_matches[id(item[-1])] & remaining),
+                    len(matches[id(item[-1])] & remaining),
+                ))
+                selected.append(best[-1])
+                remaining -= lead_matches[id(best[-1])] & remaining or matches[id(best[-1])]
+                focused.remove(best)
+                if not focused:
+                    break
+            others = [item for item in focused if all(item[-1] is not doc for doc in selected)]
+            others.sort(key=lambda item: len(lead_matches[id(item[-1])]), reverse=True)
+            return (selected + [item[-1] for item in others])[:self.k]
         lexical_hits = [item for item in scored if item[1] > 0]
         if lexical_hits:
             return self._select_sources(lexical_hits)

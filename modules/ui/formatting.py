@@ -1,6 +1,19 @@
+import re
 from typing import Any, Dict, List
 
 from modules.text_utils import clean_mojibake_label, friendly_source_name, normalize_for_search
+
+VIETNAMESE_DIACRITIC_RE = re.compile(
+    r"[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]",
+    flags=re.IGNORECASE,
+)
+
+ABSTENTION_PREFIX = "Tài liệu hiện tại không chứa đủ thông tin chính xác để trả lời câu hỏi này."
+
+TRAILING_DISCLAIMER_RE = re.compile(
+    r"\n*(?:---\s*\n*)?(?:Lưu ý|Note)\s*:\s*(?:Câu trả lời chỉ dùng để tham khảo|This answer is for reference)[^\n]*\s*$",
+    flags=re.IGNORECASE,
+)
 
 
 def source_type(metadata: Dict[str, Any]) -> str:
@@ -35,10 +48,24 @@ def preview(text: str, limit: int = 260) -> str:
 
 
 def is_vietnamese_text(text: str) -> bool:
+    if not text:
+        return True
+    if VIETNAMESE_DIACRITIC_RE.search(text):
+        return True
     normalized = normalize_for_search(text)
-    common_words = {"la", "gi", "benh", "trieu", "dieu", "tri", "chung", "dau"}
+    common_words = {
+        "la", "gi", "benh", "trieu", "dieu", "tri", "chung", "dau",
+        "thuoc", "tre", "be", "uong", "chua", "khong", "co", "cua", "va", "voi",
+    }
     tokens = set(normalized.split())
     return bool(tokens & common_words)
+
+
+def is_pure_abstention(answer: str) -> bool:
+    clean = " ".join((answer or "").strip().split())
+    if not clean:
+        return True
+    return clean.lower() == ABSTENTION_PREFIX.lower()
 
 
 def citation_label(metadata: Dict[str, Any], index: int) -> str:
@@ -49,19 +76,22 @@ def citation_label(metadata: Dict[str, Any], index: int) -> str:
     return f"[{index}] {source}"
 
 
-def answer_footer(question: str, documents: List[Any]) -> str:
+def answer_footer(question: str, documents: List[Any], include_sources: bool = True) -> str:
     if is_vietnamese_text(question):
         disclaimer = (
-            "L\u01b0u \u00fd: C\u00e2u tr\u1ea3 l\u1eddi ch\u1ec9 d\u00f9ng \u0111\u1ec3 tham kh\u1ea3o t\u1eeb t\u00e0i li\u1ec7u \u0111\u00e3 n\u1ea1p, "
-            "kh\u00f4ng thay th\u1ebf ch\u1ea9n \u0111o\u00e1n ho\u1eb7c \u0111i\u1ec1u tr\u1ecb c\u1ee7a nh\u00e2n vi\u00ean y t\u1ebf."
+            "Lưu ý: Câu trả lời chỉ dùng để tham khảo từ tài liệu đã nạp, "
+            "không thay thế chẩn đoán hoặc điều trị của nhân viên y tế."
         )
-        sources_title = "Ngu\u1ed3n"
+        sources_title = "Nguồn"
     else:
         disclaimer = (
             "Note: This answer is for reference from the indexed sources only "
             "and does not replace medical diagnosis or treatment."
         )
         sources_title = "Sources"
+
+    if not include_sources:
+        return disclaimer
 
     lines = []
     seen = set()
@@ -72,10 +102,12 @@ def answer_footer(question: str, documents: List[Any]) -> str:
             continue
         seen.add(label)
         lines.append(label)
-        if len(lines) >= 5:
+        if len(lines) >= 6:
             break
 
-    source_block = "\n".join(lines) if lines else "No retrieved source."
+    if not lines:
+        return disclaimer
+    source_block = "\n".join(lines)
     return f"{disclaimer}\n\n{sources_title}:\n{source_block}"
 
 
@@ -83,9 +115,12 @@ def finalize_answer(question: str, answer: str, documents: List[Any]) -> str:
     answer = (answer or "").strip()
     if not answer:
         answer = "No answer was generated."
-    if "Sources:" in answer or "Nguon:" in answer or "Ngu\u1ed3n:" in answer:
+    # Strip any duplicate trailing disclaimer the LLM may have emitted on its own.
+    answer = TRAILING_DISCLAIMER_RE.sub("", answer).strip()
+    if "Sources:" in answer or "Nguon:" in answer or "Nguồn:" in answer:
         return answer
-    return f"{answer}\n\n---\n{answer_footer(question, documents)}"
+    include_sources = not is_pure_abstention(answer) and bool(documents)
+    return f"{answer}\n\n---\n{answer_footer(question, documents, include_sources=include_sources)}"
 
 
 def format_retrieved_sources(documents: List[Any]) -> List[List[str]]:

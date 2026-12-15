@@ -5,5 +5,15 @@ database/
 eval_results.xlsx
 crag_predictions.txt
 user_sources/
+memory.sqlite3*
 
+# Heavy offline raw/intermediate artifacts (exceed GitHub size limits)
+Data/books/
+Data/chunking/
+
+# Local notes and temp directories
+feedback
 references.html
+.tmp.driveupload/
+.tmp.drivedownload/
+.jupyter_runtime/

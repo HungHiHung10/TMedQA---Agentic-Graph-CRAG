@@ -3,19 +3,51 @@ import shutil
 
 from langchain_chroma import Chroma
 
-from modules.settings import CHROMA_DB_DIR
 from modules.ingestion.sources import split_uploads
 from modules.ingestion.splitters import (
-    split_source,
+    split_gs_chau,
     split_ngu_quan,
     split_nhi_khoa,
     split_noi_khoa,
-    split_gs_chau,
+    split_source,
 )
+from modules.retrieval.artifact_store import ArtifactHybridStore, find_latest_embedding_run
 from modules.retrieval.retriever import InMemoryVectorStore
+from modules.settings import CHROMA_DB_DIR, VECTOR_STORE_BACKEND
+
+
+def resolve_vector_store_backend() -> str:
+    configured = os.getenv("VECTOR_STORE_BACKEND", VECTOR_STORE_BACKEND).strip().lower()
+    if configured in {"", "auto"}:
+        return "artifact" if find_latest_embedding_run() is not None else "memory"
+    return configured
+
 
 def create_vector_store(embedding_model, force_rebuild=False):
-    use_chroma = os.getenv("VECTOR_STORE_BACKEND", "memory").strip().lower() == "chroma"
+    backend = resolve_vector_store_backend()
+
+    if backend == "artifact":
+        run_dir = find_latest_embedding_run()
+        if run_dir is not None:
+            try:
+                user_chunks = split_uploads()
+                store = ArtifactHybridStore.from_run_dir(
+                    run_dir=run_dir,
+                    embedding_model=embedding_model,
+                    user_documents=user_chunks,
+                )
+                print(
+                    f"[SUCCESS] Loaded prebuilt embedding artifact '{store.run_id}' "
+                    f"({len(store.documents)} base chunks + {len(store.user_documents)} uploaded chunks)."
+                )
+                return store
+            except Exception as exc:
+                print(f"[WARNING] Failed to load embedding artifact from {run_dir}: {exc}")
+                print("[INFO] Falling back to in-memory vector store.")
+        else:
+            print("[WARNING] No completed embedding artifact found under Data/embedding; falling back to memory.")
+
+    use_chroma = backend == "chroma"
 
     if use_chroma and os.path.exists(CHROMA_DB_DIR) and not force_rebuild:
         try:
