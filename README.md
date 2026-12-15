@@ -62,7 +62,7 @@ To try it locally, follow [Installation & Setup](#installation--setup), then run
    - **Dual Themes**: Instant Light and Dark mode toggle.
 
 3. **Dynamic Knowledge Base Management**
-   - **Built-in YHCT Corpus**: Over 2,980 curated chunks extracted from 4 authoritative textbooks:
+   - **Built-in YHCT Corpus**: **4,905 structure-aware chunks** extracted from 4 authoritative textbooks:
      - *Nội Khoa YHCT* - GS. Hoàng Bảo Châu
      - *Bệnh Ngũ Quan YHCT*
      - *Nhi Khoa YHCT*
@@ -73,108 +73,69 @@ To try it locally, follow [Installation & Setup](#installation--setup), then run
 
 ## System Architecture
 
-Hệ thống **TMed-QA** vận hành theo kiến trúc đa tầng (Multi-tier Architecture) tích hợp quy trình đồ thị trạng thái **LangGraph Agentic Corrective RAG (CRAG)**, kết hợp giữa kho dữ liệu giáo trình Y học Cổ truyền được vector hóa và cơ chế tự sửa sai (Self-Correction) thông qua tìm kiếm bổ trợ thời gian thực:
+Hệ thống **TMed-QA** được tách rõ thành 2 luồng xử lý nằm ngang: **(1) Offline Data Pipeline** tạo chỉ mục lai (Dense + Sparse BM25) và **(2) Online Agentic CRAG Pipeline** truy xuất 2 tầng (`Retrieve → Rerank`) không dùng LLM Grader.
+
+### 1. Offline Data & Indexing Pipeline
 
 ```mermaid
-flowchart TD
-    %% SUBGRAPH 1: INGESTION PIPELINE
-    subgraph INGEST ["1. Offline Preprocessing & Hybrid Embedding Artifacts (Data/embedding)"]
-        direction TB
-        Docs["4 Giáo trình YHCT Chuẩn Bộ Y tế (Data/books/*.pdf → DeepSeek-OCR → Data/ocr/*.docx)"]
-        Uploads["Tài liệu Bổ sung Người dùng Tải lên (user_sources/.docx, .txt, .md)"]
-        
-        Splitter["Structure-Aware Chunking (<= 256 tokens, overlap 32 → 4.905 chunks)"]
-        EmbedModel["Dense (keepitreal/vietnamese-sbert, 768d) + Sparse BM25 (4.044 vocab)"]
-        VStore[("Prebuilt Hybrid Store: Data/embedding (dense.npy + sparse_bm25.npz)")]
+flowchart LR
+    PDF["4 Giáo trình YHCT\n(Data/books/*.pdf)"]
+    OCR["DeepSeek-OCR 3B\n(Data/ocr/*.docx)"]
+    CHUNK["Structure Chunking\n<= 256 tokens | 4.905 chunks"]
+    EMBED["Hybrid Encoding\nvietnamese-sbert (768d) + BM25"]
+    STORE[("Data/embedding/\ndense.npy + sparse_bm25.npz")]
 
-        Docs --> Splitter --> EmbedModel --> VStore
-        Uploads -->|"On-the-fly embed + BM25"| VStore
-    end
+    PDF --> OCR --> CHUNK --> EMBED --> STORE
 
-    %% SUBGRAPH 2: CLIENT & GATEWAY
-    subgraph GATEWAY ["2. Client Interaction & API Gateway Layer"]
-        direction TB
-        User(["Bác sĩ / Bệnh nhân / Chuyên gia Y tế"])
-        WebUI["Giao diện TMed-QA Clinical Web SPA (Vanilla JS/CSS, Vector Icons)"]
-        API["FastAPI Web Server Endpoint (POST /api/chat)"]
-        StateInit["Khởi tạo LangGraph State: {question, documents, web_search_needed}"]
+    classDef step fill:#f8fafd,stroke:#cbd5e1,stroke-width:1.5px,color:#0f172a;
+    classDef db fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e40af,font-weight:bold;
+    class PDF,OCR,CHUNK,EMBED step;
+    class STORE db;
+```
 
-        User -->|"Nhập câu hỏi lâm sàng YHCT"| WebUI
-        WebUI -->|"JSON Payload: {message, history}"| API
-        API --> StateInit
-    end
+### 2. Online Agentic CRAG Pipeline (Runtime)
 
-    %% SUBGRAPH 3: LANGGRAPH AGENTIC CRAG PIPELINE
-    subgraph CRAG ["3. LangGraph Agentic Corrective RAG Workflow (StateGraph)"]
-        direction TB
-        
-        %% Node 1: Retrieve
-        NodeRetrieve["Node: retrieve_docs - Hybrid BM25 + Dense + RRF (k=60) → Top-12 ứng viên"]
-        VStore -.->|"Sparse BM25 + Dense RRF"| NodeRetrieve
-        StateInit --> NodeRetrieve
+```mermaid
+flowchart LR
+    USER(["User Query"])
+    API["FastAPI\nPOST /api/chat"]
+    STORE[("Data/embedding/\n+ user_sources/")]
+    RET["Stage 1: retrieve_docs\nBM25 + Dense + RRF (Top-12)"]
+    RERANK["Stage 2: rerank_docs\nAITeamVN/Vietnamese_Reranker"]
+    ROUTE{"Top Score\n>= 0.25?"}
+    REWRITE["rewrite_query\nGiữ thuật ngữ YHCT"]
+    WEB["web_search\nDuckDuckGo Top-3"]
+    GEN["generate_answer\nGroq → Gemini (Top-4)"]
+    OUT["Citations + Disclaimer\nWeb SPA & Inspector"]
 
-        %% Node 2: Rerank Docs
-        NodeGrade["Node: rerank_docs - Cross-Encoder AITeamVN/Vietnamese_Reranker (Batch → Top-4)"]
-        NodeRetrieve -->|"Danh sách Top-12 ứng viên"| NodeGrade
+    USER --> API --> RET --> RERANK --> ROUTE
+    STORE -.->|"Hybrid RRF (k=60)"| RET
+    ROUTE -->|"Yes (Đủ minh chứng)"| GEN
+    ROUTE -->|"No (Thiếu minh chứng)"| REWRITE --> WEB --> GEN
+    GEN --> OUT
 
-        %% Conditional Edge: Router
-        DecisionRoute{"Conditional Edge: route - Có chunk >= threshold?"}
-        NodeGrade -->|"Cập nhật web_search_needed: Yes / No"| DecisionRoute
-
-        %% Corrective Branch: Query Rewrite & Web Search
-        NodeRewrite["Node: rewrite_query - Tối ưu hóa Từ khóa (Giữ nguyên thuật ngữ có dấu)"]
-        NodeWebSearch["Node: web_search - Tìm kiếm Internet Bổ trợ (DuckDuckGo API Top-3)"]
-        
-        DecisionRoute -->|"Dưới ngưỡng minh chứng (Yes)"| NodeRewrite
-        NodeRewrite --> NodeWebSearch
-
-        %% Node 4: Answer Generation
-        NodeGen["Node: generate_answer - LLM Medical Generator (Groq → Gemini fallback)"]
-        
-        DecisionRoute -->|"Đủ minh chứng phù hợp (No)"| NodeGen
-        NodeWebSearch -->|"Hợp nhất web context"| NodeGen
-
-        %% Safeguard Fallback
-        Fallback["Fallback Safeguard: RRF Top-K (khi Reranker lỗi) / _fallback_answer (khi LLM lỗi)"]
-        NodeGen -.->|"Khi LLM API quá tải hoặc lỗi"| Fallback
-    end
-
-    %% SUBGRAPH 4: POST-PROCESSING & DELIVERY
-    subgraph OUTPUT ["4. Evidence Grounding & Presentation Layer"]
-        direction TB
-        PostProc["Citation & Source Grounding (Gán nhãn trích dẫn số #91;1#93;, #91;2#93;)"]
-        Disclaimer["Medical Safety Wrapper (Khuyến cáo an toàn y khoa bắt buộc)"]
-        RespPayload["FastAPI Response Payload: {answer, sources, elapsed, status}"]
-        Inspector["Live Evidence Inspector Panel (Slide-over xem chi tiết văn bản gốc)"]
-        ChatStream["Cửa sổ Chat Lâm sàng (Định dạng Markdown + Huy hiệu trích dẫn)"]
-
-        NodeGen --> PostProc
-        Fallback --> PostProc
-        PostProc --> Disclaimer
-        Disclaimer --> RespPayload
-        RespPayload --> WebUI
-        WebUI --> ChatStream
-        WebUI --> Inspector
-    end
-
-    %% STYLING
     classDef startend fill:#1a73e8,stroke:#1557b0,stroke-width:2px,color:#fff,font-weight:bold;
     classDef process fill:#f8fafd,stroke:#cbd5e1,stroke-width:1.5px,color:#0f172a;
     classDef decision fill:#fef3c7,stroke:#f59e0b,stroke-width:2px,color:#854d0e,font-weight:bold;
     classDef corrective fill:#fee2e2,stroke:#ef4444,stroke-width:1.5px,color:#991b1b;
     classDef generator fill:#ecfdf5,stroke:#10b981,stroke-width:2px,color:#065f46,font-weight:bold;
     classDef database fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e40af;
-    classDef fallback fill:#f1f5f9,stroke:#94a3b8,stroke-width:1.5px,stroke-dasharray: 5 5,color:#475569;
 
-    class User startend;
-    class Docs,Uploads,Parser,Splitter,EmbedModel,WebUI,API,StateInit,PostProc,Disclaimer,RespPayload,Inspector,ChatStream process;
-    class VStore database;
-    class NodeRetrieve,NodeGrade process;
-    class DecisionRoute decision;
-    class NodeRewrite,NodeWebSearch corrective;
-    class NodeGen generator;
-    class Fallback fallback;
+    class USER startend;
+    class API,RET,RERANK,OUT process;
+    class STORE database;
+    class ROUTE decision;
+    class REWRITE,WEB corrective;
+    class GEN generator;
 ```
+
+| Tầng xử lý | Thành phần / Model | Cơ chế Fallback an toàn |
+| :--- | :--- | :--- |
+| **Offline Indexing** | DeepSeek-OCR 3B → Structure Chunking (`<= 256` tokens) → `keepitreal/vietnamese-sbert` + BM25 | Tự hỗ trợ thêm file tải lên ở `user_sources/` |
+| **Stage 1: Retrieval** | `ArtifactHybridRetriever` — Dense + Sparse BM25 + RRF (`k = 60`), lấy **Top-12** | Tự chuyển sang BM25 thuần nếu lệch chiều vector |
+| **Stage 2: Reranking** | Batch Cross-Encoder `AITeamVN/Vietnamese_Reranker` (`max_length = 512`), lọc **Top-4** | Tự fallback về thứ tự RRF nếu reranker không khả dụng |
+| **CRAG Routing** | Ngưỡng xác suất `RERANKER_SCORE_THRESHOLD = 0.25` → kích hoạt `rewrite_query` + DuckDuckGo Top-3 | Nếu tắt web search, giữ Top-4 cục bộ có điểm cao nhất |
+| **Generation & UI** | LLM Provider Chain (`Groq` → `Gemini`), gắn trích dẫn `[1]..[4]` + khuyến cáo y khoa | `_fallback_answer` trích đoạn nguyên văn khi LLM API lỗi |
 
 ---
 
@@ -182,12 +143,11 @@ flowchart TD
 
 ```text
 TMed-QA/
-├── app.py                     # ASGI web entry point (FastAPI by default, or --gradio)
+├── app.py                     # ASGI web entry point (FastAPI)
 ├── main.py                    # Terminal CLI runner
 ├── evaluation.py              # LLM-as-a-Judge benchmark harness
 ├── logo/                      # TMed-QA logo (PNG)
 ├── Data/                      # PDFs, OCR .docx, chunking & prebuilt embedding artifacts
-├── database/                  # Optional persistent ChromaDB vector storage directory
 ├── user_sources/              # Dynamic uploaded user documents storage
 ├── static/                    # Modern Clinical Web SPA (index.html, style.css, app.js)
 └── modules/
@@ -207,8 +167,6 @@ TMed-QA/
     │   └── service.py         # Application service layer for QA invocations
     └── ui/
         ├── web_server.py      # Production FastAPI endpoints (/api/chat, /api/sources)
-        ├── gradio_app.py      # Alternative Gradio Blocks UI
-        ├── handlers.py        # UI action handlers
         └── formatting.py      # Citation formatters & medical disclaimer wrappers
 ```
 
