@@ -48,11 +48,13 @@ To try it locally, follow [Installation & Setup](#installation--setup), then run
 
 ## Key Features
 
-1. **Agentic Corrective RAG (CRAG) Pipeline (2-Stage Retrieve → Rerank)**
-   - **Prebuilt Hybrid Retrieval (`Data/embedding/`)**: Combines Sparse BM25 (`sparse_bm25.npz`) and Dense semantic vectors (`keepitreal/vietnamese-sbert`) via Reciprocal Rank Fusion (`RRF k=60`) across 4,905 structure-chunked passages to retrieve Top-12 candidates.
-   - **Cross-Encoder Reranker (`AITeamVN/Vietnamese_Reranker`)**: Replaces the extra LLM Grader call with batched Vietnamese cross-encoder scoring, selecting Top-4 evidence chunks above the confidence threshold (with automatic fallback to RRF ranking if unavailable).
-   - **Query Rewriter & Web Search Fallback**: Automatically rewrites queries and queries DuckDuckGo when no local chunk passes the reranker threshold.
-   - **Strict Anti-Hallucination Policy**: Generator strictly cites evidence markers (`[1]`, `[2]`) and explicitly refuses to extrapolate unverified medical claims.
+1. **Agentic Corrective RAG (CRAG) Pipeline (Plan → Retrieve → Rerank → Expand)**
+   - **Unified Query Planner & Chit-Chat Routing**: Fast-path rules (`0ms`) bypass retrieval for casual greetings (`"chào bạn"`, `"cảm ơn"`), while complex multi-part/cross-book queries trigger a single `temperature=0` JSON LLM Planner that outputs `{intent, audience, sub_queries, book_filter}`.
+   - **Prebuilt Hybrid Retrieval (`Data/embedding/`)**: Combines Sparse BM25 (`sparse_bm25.npz`), Dense semantic vectors (`keepitreal/vietnamese-sbert`), and IDF-weighted Exact-Phrase matching via Reciprocal Rank Fusion (`RRF k=60`) across **4,905 structure-aware chunks**, with parallel sub-query execution, `book_filter`, Pediatric boost, and Dosage-aware boost.
+   - **Cross-Encoder Reranker + Stratified Top-K (`AITeamVN/Vietnamese_Reranker`)**: Batched Vietnamese cross-encoder scoring allocates balanced slots per sub-query (up to 6–8 blocks for multi-part queries) and falls back safely to RRF if unavailable.
+   - **Asymmetric Neighbor Expansion `[-1, +2]` & Interval Merging**: Expands winning chunks within the same book (stopping at disease boundaries) and stitches overlapping passages to preserve complete herbal formulas, dosage tables, and contraindications.
+   - **Two-Tier Conversational Memory (Redis + SQLite)**: Hot sliding-window session cache in Redis (`TTL = 24h`) backed by durable SQLite storage (`chat_sessions`, `chat_messages`, `query_telemetry`) with history-aware query contextualization.
+   - **Pediatric Safety & Anti-Hallucination Policy**: Prioritizes *Nhi Khoa YHCT* for pediatric queries, strictly cites verified evidence (`[1]`, `[2]`), and abstains cleanly without junk sources when context is insufficient.
 
 2. **Full-Featured Modern Clinical Web UI**
    - **Modern Single-Page Application**: Built with responsive vanilla CSS and modern JS (no bloated frontend dependencies).
@@ -67,7 +69,7 @@ To try it locally, follow [Installation & Setup](#installation--setup), then run
      - *Bệnh Ngũ Quan YHCT*
      - *Nhi Khoa YHCT*
      - *Nội Khoa Y học Cổ truyền Toàn thư*
-   - **Live Document Ingestion**: Upload custom `.docx`, `.txt`, and `.md` files directly through the web interface with on-the-fly chunking and index rebuilding.
+   - **Live Document Ingestion (`.pdf`, `.docx`, `.txt`, `.md`)**: Upload custom medical documents directly via the web UI. PDFs use PyMuPDF text extraction first and automatically fall back to **OpenRouter Vision OCR** (`google/gemma-4-31b-it:free` → Gemini fallback) with SHA-256 disk caching for scanned pages.
 
 ---
 
@@ -97,22 +99,27 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    USER(["User Query"])
-    API["FastAPI\nPOST /api/chat"]
+    USER(["User Query\n+ session_id"])
+    MEM[("2-Tier Memory\nRedis + SQLite")]
+    PLAN["Contextualize & Plan\nFast-Path / LLM JSON"]
+    CHAT["Chit-chat Reply\n(< 5ms, No RAG)"]
     STORE[("Data/embedding/\n+ user_sources/")]
-    RET["Stage 1: retrieve_docs\nBM25 + Dense + RRF (Top-12)"]
-    RERANK["Stage 2: rerank_docs\nAITeamVN/Vietnamese_Reranker"]
-    ROUTE{"Top Score\n>= 0.25?"}
-    REWRITE["rewrite_query\nGiữ thuật ngữ YHCT"]
-    WEB["web_search\nDuckDuckGo Top-3"]
-    GEN["generate_answer\nGroq → Gemini (Top-4)"]
-    OUT["Citations + Disclaimer\nWeb SPA & Inspector"]
+    RET["Stage 1: Parallel RRF\nBM25 + Dense + Phrase\n(book_filter + dosage)"]
+    RERANK["Stage 2: Rerank\nVietnamese_Reranker\nStratified Top-K"]
+    EXP["Neighbor Expand\n[-1, +2] + Merge"]
+    ROUTE{"Sufficient\nEvidence?"}
+    WEB["rewrite_query\n+ DuckDuckGo Top-3"]
+    GEN["generate_answer\nGroq → Gemini\n(Pediatric Safety)"]
+    OUT["Web SPA & Inspector\n+ Save Memory"]
 
-    USER --> API --> RET --> RERANK --> ROUTE
+    USER --> PLAN
+    MEM -.->|"Recent Window + Summary"| PLAN
+    PLAN -->|"chitchat"| CHAT --> OUT
+    PLAN -->|"medical (1..4 sub-queries)"| RET --> RERANK --> ROUTE
     STORE -.->|"Hybrid RRF (k=60)"| RET
-    ROUTE -->|"Yes (Đủ minh chứng)"| GEN
-    ROUTE -->|"No (Thiếu minh chứng)"| REWRITE --> WEB --> GEN
-    GEN --> OUT
+    ROUTE -->|"Yes"| EXP --> GEN --> OUT
+    ROUTE -->|"No"| WEB --> GEN
+    OUT -.->|"Persist Turn + Telemetry"| MEM
 
     classDef startend fill:#1a73e8,stroke:#1557b0,stroke-width:2px,color:#fff,font-weight:bold;
     classDef process fill:#f8fafd,stroke:#cbd5e1,stroke-width:1.5px,color:#0f172a;
@@ -122,20 +129,21 @@ flowchart LR
     classDef database fill:#eff6ff,stroke:#3b82f6,stroke-width:1.5px,color:#1e40af;
 
     class USER startend;
-    class API,RET,RERANK,OUT process;
-    class STORE database;
+    class PLAN,CHAT,RET,RERANK,EXP,OUT process;
+    class STORE,MEM database;
     class ROUTE decision;
-    class REWRITE,WEB corrective;
+    class WEB corrective;
     class GEN generator;
 ```
 
-| Tầng xử lý | Thành phần / Model | Cơ chế Fallback an toàn |
+| Tầng xử lý | Thành phần / Model | Cơ chế Fallback & An toàn |
 | :--- | :--- | :--- |
-| **Offline Indexing** | DeepSeek-OCR 3B → Structure Chunking (`<= 256` tokens) → `keepitreal/vietnamese-sbert` + BM25 | Tự hỗ trợ thêm file tải lên ở `user_sources/` |
-| **Stage 1: Retrieval** | `ArtifactHybridRetriever` — Dense + Sparse BM25 + RRF (`k = 60`), lấy **Top-12** | Tự chuyển sang BM25 thuần nếu lệch chiều vector |
-| **Stage 2: Reranking** | Batch Cross-Encoder `AITeamVN/Vietnamese_Reranker` (`max_length = 512`), lọc **Top-4** | Tự fallback về thứ tự RRF nếu reranker không khả dụng |
-| **CRAG Routing** | Ngưỡng xác suất `RERANKER_SCORE_THRESHOLD = 0.25` → kích hoạt `rewrite_query` + DuckDuckGo Top-3 | Nếu tắt web search, giữ Top-4 cục bộ có điểm cao nhất |
-| **Generation & UI** | LLM Provider Chain (`Groq` → `Gemini`), gắn trích dẫn `[1]..[4]` + khuyến cáo y khoa | `_fallback_answer` trích đoạn nguyên văn khi LLM API lỗi |
+| **Offline Indexing** | DeepSeek-OCR 3B → Structure Chunking (`<= 256` tokens) → `keepitreal/vietnamese-sbert` + BM25 | Upload `.pdf` tự trích text (`PyMuPDF`) hoặc OCR bằng OpenRouter Vision → Gemini + cache SHA-256 |
+| **Memory (2-Tier)** | **Redis** (Hot window 4 lượt, TTL 24h) + **SQLite** (Cold `chat_sessions`, `chat_messages`, `query_telemetry`) | Tự chạy thuần SQLite khi Redis chưa bật; khôi phục phiên khi F5 |
+| **Planner & Routing** | Fast-Path Rule (`0ms`) cho chit-chat/câu đơn + LLM JSON Planner (`temperature=0`) tách `2–4` sub-queries & `book_filter` | Fallback về regex nếu Planner LLM lỗi; chit-chat không chạy RAG |
+| **Stage 1: Retrieval** | `ArtifactHybridRetriever` — Parallel BM25 + Dense + IDF Phrase RRF (`k = 60`) + Dosage & Pediatric boost | Tự chuyển BM25 thuần nếu lệch chiều vector; kế thừa tiêu đề bệnh cha |
+| **Stage 2: Rerank & Expand** | `AITeamVN/Vietnamese_Reranker` (Stratified Top-K: 2 chunk/sub-query) → **Neighbor Expansion `[-1, +2]` + Interval Merge** | Fallback RRF khi reranker lỗi; dừng ở ranh giới bệnh mới; giữ chunk gốc khi `max_bm25 >= 15` |
+| **Generation & UI** | LLM Chain (`Groq` → `Gemini`), quy tắc **Pediatric Safety**, disclaimer tiếng Việt chuẩn, ẩn nguồn rác khi abstain | `_fallback_answer` trích đoạn nguyên văn khi LLM API lỗi |
 
 ---
 
@@ -153,21 +161,24 @@ TMed-QA/
 └── modules/
     ├── settings.py            # Global environment variables, model names, paths
     ├── models.py              # Embeddings & multi-provider LLM loader (Groq, Gemini)
+    ├── memory/
+    │   └── store.py           # 2-tier Conversational Memory (Redis hot cache + SQLite durable store)
     ├── ingestion/
-    │   ├── loaders.py         # Word (.docx) & text document loaders
+    │   ├── loaders.py         # PDF, Word (.docx) & plain-text loaders
+    │   ├── pdf_ocr.py         # Hybrid PyMuPDF + OpenRouter Vision / Gemini OCR with SHA-256 cache
     │   ├── splitters.py       # Hierarchical medical section chunkers
     │   └── sources.py         # Document inventory, soft-delete & upload tracking
     ├── retrieval/
-    │   ├── artifact_store.py  # Prebuilt Data/embedding hybrid store (BM25 + Dense + RRF)
+    │   ├── artifact_store.py  # Hybrid BM25 + Dense + Phrase RRF, book_filter, [-1, +2] neighbor expansion
     │   ├── retriever.py       # In-memory fallback hybrid retriever
     │   └── vector_store.py    # Artifact / Chroma / in-memory store factory
     ├── rag/
-    │   ├── chains.py          # Cross-Encoder Reranker, Rewriter, and Generator chains
-    │   ├── graph.py           # LangGraph StateGraph CRAG workflow (retrieve → rerank → generate)
+    │   ├── chains.py          # Planner, Contextualizer, Cross-Encoder Reranker, Rewriter & Generator
+    │   ├── graph.py           # LangGraph CRAG workflow (plan → retrieve → rerank → expand → generate)
     │   └── service.py         # Application service layer for QA invocations
     └── ui/
-        ├── web_server.py      # Production FastAPI endpoints (/api/chat, /api/sources)
-        └── formatting.py      # Citation formatters & medical disclaimer wrappers
+        ├── web_server.py      # Production FastAPI endpoints (/api/chat, /api/sessions, /api/sources)
+        └── formatting.py      # Vietnamese citation formatters & clean abstention wrappers
 ```
 
 ---
@@ -248,40 +259,50 @@ On Linux / macOS, run `PORT=7861 python app.py`. Then open [http://127.0.0.1:786
 ## API Reference
 
 ### `POST /api/chat`
-Submits a clinical inquiry to the Agentic CRAG workflow.
+Submits a clinical inquiry to the Agentic CRAG workflow (with 2-tier Redis + SQLite session memory).
 * **Request:**
   ```json
   {
     "message": "Liệt dương là gì và cách điều trị theo Y học cổ truyền?",
+    "session_id": "optional-session-uuid",
     "history": []
   }
   ```
 * **Response:**
   ```json
   {
+    "session_id": "a1b2c3d4...",
+    "standalone_query": "Liệt dương là gì và cách điều trị theo Y học cổ truyền?",
+    "memory_backend": "redis+sqlite",
+    "is_chitchat": false,
+    "verified": true,
     "answer": "Theo Y học cổ truyền, liệt dương (Dương nuy)... [1]",
     "elapsed": 9.2,
     "sources": [
       {
         "id": 1,
-        "type": "Noi Khoa YHCT",
-        "source": "Noi Khoa YHCT - GS Hoang Bao Chau",
-        "section": "CHỨNG TRỊ - Liệt dương",
+        "type": "Local knowledge base",
+        "source": "Nội Khoa YHCT - GS Hoàng Bảo Châu",
+        "section": "LIỆT DƯƠNG > CHỨNG TRỊ",
+        "score": 0.89,
         "preview": "Liệt dương do thấp nhiệt kinh can..."
       }
     ],
-    "status": "Hoàn thành trong 9.2s | Đã truy xuất 4 minh chứng"
+    "status": "Hoàn thành trong 9.2s | 4 minh chứng (Reranker)"
   }
   ```
+
+### `GET /api/sessions` & `GET / DELETE /api/sessions/{session_id}`
+Lists, restores, or clears durable conversation sessions across Redis + SQLite.
 
 ### `GET /api/sources`
 Returns the inventory of active medical textbooks and uploaded documents.
 
 ### `POST /api/sources/upload`
-Uploads `.docx`, `.txt`, or `.md` files and updates the vector database.
+Uploads `.pdf` (PyMuPDF text + OpenRouter Vision / Gemini OCR), `.docx`, `.txt`, or `.md` files and refreshes the hybrid store.
 
 ### `POST /api/sources/rebuild`
-Triggers an on-demand re-index of the ChromaDB vector store.
+Reloads the prebuilt `Data/embedding` hybrid artifact and re-indexes uploaded sources.
 
 ---
 
