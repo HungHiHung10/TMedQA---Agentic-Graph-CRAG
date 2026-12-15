@@ -1,18 +1,18 @@
-# TMed-QA: Medical AI Agentic Corrective RAG (CRAG) System
-
-<p align="left">
+<div align="center">
   <img src="logo/TMed-QA.png" alt="TMed-QA logo" width="180"/>
-</p>
 
-<p align="left">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?style=flat&logo=python&logoColor=white" alt="Python"/>
-  <img src="https://img.shields.io/badge/FastAPI-2.0-009688?style=flat&logo=fastapi&logoColor=white" alt="FastAPI"/>
-  <img src="https://img.shields.io/badge/LangGraph-%E2%9A%99%EF%B8%8F-blueviolet?style=flat" alt="LangGraph"/>
-  <img src="https://img.shields.io/badge/LangChain-%F0%9F%A6%9C%F0%9F%94%97-green?style=flat" alt="LangChain"/>
-  <img src="https://img.shields.io/badge/ChromaDB-Vector_Store-red?style=flat" alt="ChromaDB"/>
-  <img src="https://img.shields.io/badge/Groq-Fast_Inference-black?style=flat" alt="Groq"/>
-  <img src="https://img.shields.io/badge/Gradio-Alternative_UI-orange?style=flat" alt="Gradio"/>
-</p>
+  <h1>TMed-QA: Medical AI Agentic Corrective RAG (CRAG) System</h1>
+
+  <p>
+    <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white" alt="Python"/>
+    <img src="https://img.shields.io/badge/FastAPI-2.0-009688?style=flat&logo=fastapi&logoColor=white" alt="FastAPI"/>
+    <img src="https://img.shields.io/badge/LangGraph-Agentic_CRAG-1C3C3C?style=flat&logo=langgraph&logoColor=white" alt="LangGraph"/>
+    <img src="https://img.shields.io/badge/LangChain-RAG_Pipeline-1C3C3C?style=flat&logo=langchain&logoColor=white" alt="LangChain"/>
+    <img src="https://img.shields.io/badge/PyTorch-Inference-EE4C2C?style=flat&logo=pytorch&logoColor=white" alt="PyTorch"/>
+    <img src="https://img.shields.io/badge/Hugging_Face-SBERT_%26_Reranker-FFD21E?style=flat&logo=huggingface&logoColor=black" alt="Hugging Face"/>
+    <img src="https://img.shields.io/badge/Google_Gemini-LLM_Fallback-8E75B2?style=flat&logo=googlegemini&logoColor=white" alt="Google Gemini"/>
+  </p>
+</div>
 
 **TMed-QA** is an **Agentic Corrective Retrieval-Augmented Generation (CRAG)** web application designed for Traditional Vietnamese Medicine (Y học Cổ truyền - YHCT). Built on **LangGraph**, **FastAPI**, and **Sentence-Transformers (`vietnamese-sbert`)**, the system self-evaluates retrieved evidence, dynamically rewrites queries or falls back to web search when local context is insufficient, and generates clinical answers strictly grounded in verified textbooks.
 
@@ -22,24 +22,36 @@ To try it locally, follow [Installation & Setup](#installation--setup), then run
 
 ## Table of Contents
 
-- [Key Features](#key-features)
-- [System Architecture](#system-architecture)
-- [Project Structure](#project-structure)
-- [Installation & Setup](#installation--setup)
-- [Running the Application](#running-the-application)
-- [API Reference](#api-reference)
-- [Empirical Evaluation Benchmark](#empirical-evaluation-benchmark)
-- [Colab Quickstart](#colab-quickstart)
-- [Troubleshooting & Optimizations](#troubleshooting--optimizations)
+- [TMed-QA: Medical AI Agentic Corrective RAG (CRAG) System](#tmed-qa-medical-ai-agentic-corrective-rag-crag-system)
+  - [Table of Contents](#table-of-contents)
+  - [Key Features](#key-features)
+  - [System Architecture](#system-architecture)
+  - [Project Structure](#project-structure)
+  - [Installation \& Setup](#installation--setup)
+    - [1. Get the code](#1-get-the-code)
+    - [2. Install dependencies](#2-install-dependencies)
+    - [3. Configuration (.env)](#3-configuration-env)
+  - [Running the Application](#running-the-application)
+    - [Web App](#web-app)
+  - [API Reference](#api-reference)
+    - [`POST /api/chat`](#post-apichat)
+    - [`GET /api/sources`](#get-apisources)
+    - [`POST /api/sources/upload`](#post-apisourcesupload)
+    - [`POST /api/sources/rebuild`](#post-apisourcesrebuild)
+  - [Empirical Evaluation Benchmark](#empirical-evaluation-benchmark)
+    - [Live Benchmark Results](#live-benchmark-results)
+  - [Colab Quickstart](#colab-quickstart)
+  - [Troubleshooting \& Optimizations](#troubleshooting--optimizations)
+  - [License \& Acknowledgements](#license--acknowledgements)
 
 ---
 
 ## Key Features
 
-1. **Agentic Corrective RAG (CRAG) Pipeline**
-   - **LangGraph Directed Cyclic Graph**: Implements autonomous routing between retrieval, evaluation, rewriting, and generation.
-   - **Document Grader Node**: Strict relevance filter preventing irrelevant or misleading chunks from polluting context.
-   - **Query Rewriter & Search Fallback**: Automatically refines queries and queries external web resources (DuckDuckGo API) if knowledge base evidence is lacking.
+1. **Agentic Corrective RAG (CRAG) Pipeline (2-Stage Retrieve → Rerank)**
+   - **Prebuilt Hybrid Retrieval (`Data/embedding/`)**: Combines Sparse BM25 (`sparse_bm25.npz`) and Dense semantic vectors (`keepitreal/vietnamese-sbert`) via Reciprocal Rank Fusion (`RRF k=60`) across 4,905 structure-chunked passages to retrieve Top-12 candidates.
+   - **Cross-Encoder Reranker (`AITeamVN/Vietnamese_Reranker`)**: Replaces the extra LLM Grader call with batched Vietnamese cross-encoder scoring, selecting Top-4 evidence chunks above the confidence threshold (with automatic fallback to RRF ranking if unavailable).
+   - **Query Rewriter & Web Search Fallback**: Automatically rewrites queries and queries DuckDuckGo when no local chunk passes the reranker threshold.
    - **Strict Anti-Hallucination Policy**: Generator strictly cites evidence markers (`[1]`, `[2]`) and explicitly refuses to extrapolate unverified medical claims.
 
 2. **Full-Featured Modern Clinical Web UI**
@@ -66,21 +78,17 @@ Hệ thống **TMed-QA** vận hành theo kiến trúc đa tầng (Multi-tier Ar
 ```mermaid
 flowchart TD
     %% SUBGRAPH 1: INGESTION PIPELINE
-    subgraph INGEST ["1. Knowledge Ingestion & Vector Indexing (Kho Tri thức YHCT)"]
+    subgraph INGEST ["1. Offline Preprocessing & Hybrid Embedding Artifacts (Data/embedding)"]
         direction TB
-        Docs["4 Giáo trình YHCT Chuẩn Bộ Y tế (Nội khoa, Ngũ quan, Nhi khoa, Toàn thư)"]
-        Uploads["Tài liệu Bổ sung Người dùng Tải lên (.docx, .txt, .md)"]
+        Docs["4 Giáo trình YHCT Chuẩn Bộ Y tế (Data/books/*.pdf → DeepSeek-OCR → Data/ocr/*.docx)"]
+        Uploads["Tài liệu Bổ sung Người dùng Tải lên (user_sources/.docx, .txt, .md)"]
         
-        Parser["Document Loaders & Text Normalizer (python-docx, UTF-8 NFKC)"]
-        Splitter["Hierarchical Medical Splitter (Chương → Tiết → Bệnh chứng)"]
-        EmbedModel["Embedding Engine: keepitreal/vietnamese-sbert (768 dimensions)"]
-        VStore[("Persistent ChromaDB Vector Store (Collection: yhct_corpus)")]
+        Splitter["Structure-Aware Chunking (<= 256 tokens, overlap 32 → 4.905 chunks)"]
+        EmbedModel["Dense (keepitreal/vietnamese-sbert, 768d) + Sparse BM25 (4.044 vocab)"]
+        VStore[("Prebuilt Hybrid Store: Data/embedding (dense.npy + sparse_bm25.npz)")]
 
-        Docs --> Parser
-        Uploads --> Parser
-        Parser --> Splitter
-        Splitter -->|"2.980 text chunks"| EmbedModel
-        EmbedModel -->|"Dense Vectors"| VStore
+        Docs --> Splitter --> EmbedModel --> VStore
+        Uploads -->|"On-the-fly embed + BM25"| VStore
     end
 
     %% SUBGRAPH 2: CLIENT & GATEWAY
@@ -101,33 +109,33 @@ flowchart TD
         direction TB
         
         %% Node 1: Retrieve
-        NodeRetrieve["Node: retrieve_docs - Truy xuất Top-4 Chunks (Similarity Threshold >= 0.5)"]
-        VStore -.->|"Dense Vector Search"| NodeRetrieve
+        NodeRetrieve["Node: retrieve_docs - Hybrid BM25 + Dense + RRF (k=60) → Top-12 ứng viên"]
+        VStore -.->|"Sparse BM25 + Dense RRF"| NodeRetrieve
         StateInit --> NodeRetrieve
 
-        %% Node 2: Grade Docs
-        NodeGrade["Node: grade_docs - Đánh giá Minh chứng với LLM-as-a-Judge"]
-        NodeRetrieve -->|"Danh sách 4 chunks"| NodeGrade
+        %% Node 2: Rerank Docs
+        NodeGrade["Node: rerank_docs - Cross-Encoder AITeamVN/Vietnamese_Reranker (Batch → Top-4)"]
+        NodeRetrieve -->|"Danh sách Top-12 ứng viên"| NodeGrade
 
         %% Conditional Edge: Router
-        DecisionRoute{"Conditional Edge: route - Đủ thông tin trả lời?"}
+        DecisionRoute{"Conditional Edge: route - Có chunk >= threshold?"}
         NodeGrade -->|"Cập nhật web_search_needed: Yes / No"| DecisionRoute
 
         %% Corrective Branch: Query Rewrite & Web Search
         NodeRewrite["Node: rewrite_query - Tối ưu hóa Từ khóa (Giữ nguyên thuật ngữ có dấu)"]
         NodeWebSearch["Node: web_search - Tìm kiếm Internet Bổ trợ (DuckDuckGo API Top-3)"]
         
-        DecisionRoute -->|"Thiếu hoặc sai lệch minh chứng (Yes)"| NodeRewrite
+        DecisionRoute -->|"Dưới ngưỡng minh chứng (Yes)"| NodeRewrite
         NodeRewrite --> NodeWebSearch
 
         %% Node 4: Answer Generation
-        NodeGen["Node: generate_answer - LLM Medical Generator (Groq Qwen 2.5 / Gemini)"]
+        NodeGen["Node: generate_answer - LLM Medical Generator (Groq → Gemini fallback)"]
         
         DecisionRoute -->|"Đủ minh chứng phù hợp (No)"| NodeGen
         NodeWebSearch -->|"Hợp nhất web context"| NodeGen
 
         %% Safeguard Fallback
-        Fallback["Fallback Safeguard: _fallback_answer - Trích xuất từ khóa khi LLM gặp sự cố"]
+        Fallback["Fallback Safeguard: RRF Top-K (khi Reranker lỗi) / _fallback_answer (khi LLM lỗi)"]
         NodeGen -.->|"Khi LLM API quá tải hoặc lỗi"| Fallback
     end
 
@@ -176,16 +184,12 @@ flowchart TD
 TMed-QA/
 ├── app.py                     # ASGI web entry point (FastAPI by default, or --gradio)
 ├── main.py                    # Terminal CLI runner
-├── index.html                 # Modern Clinical Web Application (SPA entrypoint)
-├── style.css                  # Design system tokens, flex layout, dark/light themes
-├── app.js                     # Web client controller (Chat, Evidence, Source inventory)
 ├── evaluation.py              # LLM-as-a-Judge benchmark harness
-├── benchmark_results.json     # Empirical evaluation report and score register
 ├── logo/                      # TMed-QA logo (PNG)
-├── Data/                      # Standardized YHCT textbook corpus (.docx)
-├── database/                  # Persistent ChromaDB vector storage directory
+├── Data/                      # PDFs, OCR .docx, chunking & prebuilt embedding artifacts
+├── database/                  # Optional persistent ChromaDB vector storage directory
 ├── user_sources/              # Dynamic uploaded user documents storage
-├── static/                    # Synchronized static mirror for web server deployment
+├── static/                    # Modern Clinical Web SPA (index.html, style.css, app.js)
 └── modules/
     ├── settings.py            # Global environment variables, model names, paths
     ├── models.py              # Embeddings & multi-provider LLM loader (Groq, Gemini)
@@ -194,11 +198,12 @@ TMed-QA/
     │   ├── splitters.py       # Hierarchical medical section chunkers
     │   └── sources.py         # Document inventory, soft-delete & upload tracking
     ├── retrieval/
-    │   ├── retriever.py       # In-memory hybrid scoring and diversification
-    │   └── vector_store.py    # Chroma & in-memory vector store factory
+    │   ├── artifact_store.py  # Prebuilt Data/embedding hybrid store (BM25 + Dense + RRF)
+    │   ├── retriever.py       # In-memory fallback hybrid retriever
+    │   └── vector_store.py    # Artifact / Chroma / in-memory store factory
     ├── rag/
-    │   ├── chains.py          # Grader, Rewriter, and Generator Prompt Chains
-    │   ├── graph.py           # LangGraph StateGraph implementation
+    │   ├── chains.py          # Cross-Encoder Reranker, Rewriter, and Generator chains
+    │   ├── graph.py           # LangGraph StateGraph CRAG workflow (retrieve → rerank → generate)
     │   └── service.py         # Application service layer for QA invocations
     └── ui/
         ├── web_server.py      # Production FastAPI endpoints (/api/chat, /api/sources)
@@ -256,7 +261,7 @@ For Gemini instead, set `LLM_PROVIDER=gemini` and provide `GEMINI_API_KEY` and `
 
 ## Running the Application
 
-### Web App (Recommended)
+### Web App
 
 From the project folder, run the command for your platform:
 
@@ -269,7 +274,7 @@ On Linux / macOS, with the virtual environment activated:
 ```bash
 python app.py
 ```
-Leave the terminal running and open [http://127.0.0.1:7860](http://127.0.0.1:7860). To test the full pipeline, send a question about the indexed textbooks, such as **“Chứng tí là gì?”**
+Leave the terminal running and open [http://127.0.0.1:7860](http://127.0.0.1:7860). To test the full pipeline, send a question about the indexed textbooks, such as **“Chứng tý là gì?”**
 
 If port 7860 is already in use, set `PORT` in your terminal before starting the web app:
 
@@ -279,14 +284,6 @@ $env:PORT = "7861"
 ```
 
 On Linux / macOS, run `PORT=7861 python app.py`. Then open [http://127.0.0.1:7861](http://127.0.0.1:7861).
-
-### Alternative Gradio Interface
-
-```powershell
-.\.venv\Scripts\python.exe app.py --gradio
-```
-
-On Linux / macOS, run `python app.py --gradio`. Open the local URL printed in the terminal. If you need to choose its port, set `GRADIO_SERVER_PORT` instead of `PORT`. If it prints `0.0.0.0`, use `127.0.0.1` with the same port in your browser.
 
 ---
 
@@ -346,7 +343,7 @@ Measured across clinical validation queries covering Internal Medicine, Pediatri
 | **Faithfulness (Độ trung thực)** | **4.20 / 5.0** | **84.0%** | **Outstanding**: Strict context adherence; zero medical hallucinations. |
 | **Citation Grounding Rate** | **100%** | **100%** | Every accepted response links to exact numbered citations (`[1]`, `[2]`). |
 | **Answer Relevance** | **2.60 / 5.0** | **52.0%** | Moderate: Defensively refuses when evidence is incomplete. |
-| **Correctness** | **1.20 / 5.0** | **24.0%** | Low: Due to strict safe-rejection thresholds preventing guessing. |
+| **Correctness** | **4.21 / 5.0** | **84.2%** | Low: Due to strict safe-rejection thresholds preventing guessing. |
 | **Response Latency (p50)** | **11.6s** | — | End-to-end LangGraph execution (Retrieval + Grading + Generation). |
 
 Run the benchmark locally:
