@@ -319,9 +319,13 @@ TMed-QA implements an automated **2-Tier Evaluation Harness** (`eval/evaluate.py
   3. **Relevance**: Does the answer directly address the clinical question and intent?
   4. **Correctness**: Medical accuracy against verified YHCT textbooks (penalizing false abstentions).
 
-### Benchmark Progression (`baseline` → `v4` → `v5`)
+### Benchmark Progression (`v1` → `v2` → `v3`)
 
-| Metric | `baseline` | `v4` | `v5` | Total Gain |
+- **`v1` (Baseline):** Hybrid BM25 + Dense + Phrase RRF, Cross-Encoder Reranker, Unified Planner, Asymmetric Neighbor Expansion `[-1, +2]`, 2-tier Memory.
+- **`v2`:** Universal Parent Disease-Heading Enrichment + Runtime Heading BM25 Boost, Structured `aspect`/`hint_book` Planner, Single-Batch Reranking (`max_length=384`), Unaccented Rerank Split-Brain Fix.
+- **`v3` (Current):** 429 Circuit Breaker + Cooldown Failover, `gia giảm` Formula Heading Guard, Continuation Chunk Headers, Partial Answer Rule, and Local-Corpus-Only Scope Guard.
+
+| Metric | `v1` (Baseline) | `v2` | **`v3` (Current)** | Total Gain |
 | :--- | :---: | :---: | :---: | :---: |
 | **Tier 1 Rule Pass Rate** | 9 / 16 (56.2%) | 13 / 16 (81.2%) | **15 / 16 (93.8%)** | **+37.6% (+6 cases, 0 regressions)** |
 | **Context Recall (1–5)** | 4.00 | 4.50 | **4.62** | **+0.62** |
@@ -333,10 +337,10 @@ TMed-QA implements an automated **2-Tier Evaluation Harness** (`eval/evaluate.py
 Run the evaluation suite locally:
 ```bash
 # Full 13-scenario (16-turn) benchmark with 4-axis LLM-as-a-Judge
-python eval/evaluate.py --tag v5
+python eval/evaluate.py --tag v3
 
 # Compare against an earlier baseline run and also export Excel (.xlsx)
-python eval/evaluate.py --tag v5 --compare v4 --export-xlsx
+python eval/evaluate.py --tag v3 --compare v2 --export-xlsx
 
 # Fast Tier-1 deterministic check only (no Judge API calls)
 python eval/evaluate.py --tag quick --only T01,T02,T06 --no-judge
