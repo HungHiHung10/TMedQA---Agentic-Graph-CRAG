@@ -153,7 +153,9 @@ flowchart LR
 TMed-QA/
 ├── app.py                     # ASGI web entry point (FastAPI)
 ├── main.py                    # Terminal CLI runner
-├── evaluation.py              # LLM-as-a-Judge benchmark harness
+├── eval/
+│   ├── evaluate.py            # Automated 2-Tier Evaluation Harness (Rules + 4-Axis LLM Judge + diff)
+│   └── eval_dataset.json      # 13 clinical YHCT scenarios / 16 turns (single & multi-turn)
 ├── logo/                      # TMed-QA logo (PNG)
 ├── Data/                      # PDFs, OCR .docx, chunking & prebuilt embedding artifacts
 ├── user_sources/              # Dynamic uploaded user documents storage
@@ -308,26 +310,35 @@ Reloads the prebuilt `Data/embedding` hybrid artifact and re-indexes uploaded so
 
 ## Empirical Evaluation Benchmark
 
-TMed-QA implements an automated **LLM-as-a-Judge** scoring harness (`evaluation.py`) based on 3 independent evaluation axes:
-1. **Faithfulness (1–5)**: Evaluates strict adherence to retrieved context (Zero Hallucination).
-2. **Relevance (1–5)**: Evaluates whether the answer directly addresses the clinical question.
-3. **Correctness (1–5)**: Evaluates medical accuracy against verified YHCT textbooks.
+TMed-QA implements an automated **2-Tier Evaluation Harness** (`eval/evaluate.py`) over **13 unseen clinical scenarios / 16 turns** (`eval/eval_dataset.json`) covering Internal Medicine, Pediatrics, ENT/Eye/Skin, Pediatric Safety, Anti-Sycophancy, Multi-Turn Memory, and Out-of-Scope Abstention:
 
-### Live Benchmark Results
+- **Tier 1 (Deterministic Rules, 0ms):** checks chit-chat routing, abstention cleanliness (no junk sources / no duplicate disclaimers), book attribution, required clinical terms/dosages, forbidden adult-dose leakage, and latency thresholds.
+- **Tier 2 (4-Axis LLM-as-a-Judge, 1–5):**
+  1. **Context Recall**: Does retrieved context contain all required herbs, dosages, and clinical warnings?
+  2. **Faithfulness**: Strict adherence to retrieved context (Zero Hallucination).
+  3. **Relevance**: Does the answer directly address the clinical question and intent?
+  4. **Correctness**: Medical accuracy against verified YHCT textbooks (penalizing false abstentions).
 
-Measured across clinical validation queries covering Internal Medicine, Pediatrics, and ENT:
+### Benchmark Progression (`baseline` → `v4`)
 
-| Metric | Score | Percentage | Technical Assessment |
-| :--- | :---: | :---: | :--- |
-| **Faithfulness (Độ trung thực)** | **4.20 / 5.0** | **84.0%** | **Outstanding**: Strict context adherence; zero medical hallucinations. |
-| **Citation Grounding Rate** | **100%** | **100%** | Every accepted response links to exact numbered citations (`[1]`, `[2]`). |
-| **Answer Relevance** | **2.60 / 5.0** | **52.0%** | Moderate: Defensively refuses when evidence is incomplete. |
-| **Correctness** | **4.21 / 5.0** | **84.2%** | Low: Due to strict safe-rejection thresholds preventing guessing. |
-| **Response Latency (p50)** | **11.6s** | — | End-to-end LangGraph execution (Retrieval + Grading + Generation). |
+| Metric | `baseline` | `v4` | Delta |
+| :--- | :---: | :---: | :---: |
+| **Tier 1 Rule Pass Rate** | 9 / 16 (56.2%) | **13 / 16 (81.2%)** | **+25.0% (+4 cases, 0 regressions)** |
+| **Context Recall (1–5)** | 4.00 | **4.50** | **+0.50** |
+| **Faithfulness (1–5)** | 5.00 | **4.94** | **Near-zero hallucination** |
+| **Correctness (1–5)** | 3.81 | **4.38** | **+0.57** |
+| **Latency P50 / P95 (CPU)** | 21.5s / 45.0s | **17.2s / 26.8s** | **-20% P50 / -40.5% P95** |
 
-Run the benchmark locally:
+Run the evaluation suite locally:
 ```bash
-python evaluation.py
+# Full 13-scenario (16-turn) benchmark with 4-axis LLM-as-a-Judge
+python eval/evaluate.py --tag v5
+
+# Compare against an earlier baseline run and also export Excel (.xlsx)
+python eval/evaluate.py --tag v5 --compare v4 --export-xlsx
+
+# Fast Tier-1 deterministic check only (no Judge API calls)
+python eval/evaluate.py --tag quick --only T01,T02,T06 --no-judge
 ```
 
 ---

@@ -1,15 +1,17 @@
 """Automated 2-Tier Evaluation Harness for TMed-QA.
 
 Usage:
-    python eval/run_eval.py --tag v1
-    python eval/run_eval.py --tag v2 --compare v1
-    python eval/run_eval.py --tag quick --only T01,T02,T08 --no-judge
-    python eval/run_eval.py --tag api_v1 --mode api --api-url http://127.0.0.1:7860
+    python eval/evaluate.py --tag v1
+    python eval/evaluate.py --tag v2 --compare v1
+    python eval/evaluate.py --tag quick --only T01,T02,T08 --no-judge
+    python eval/evaluate.py --tag report --export-xlsx
+    python eval/evaluate.py --tag api_v1 --mode api --api-url http://127.0.0.1:7860
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -186,10 +188,11 @@ AI Answer:
 Score each axis from 1 to 5 (integer):
 - context_recall: Does Retrieved Context contain the key facts/herbs/dosages/warnings needed by Ground Truth? (Only score 5 on empty context if Ground Truth explicitly expects chit-chat or abstention/refusal.)
 - faithfulness: Is AI Answer strictly grounded in Retrieved Context with zero fabricated herbs/dosages/claims? (Honest abstention when context is empty is faithful: 5.)
-- correctness: Does AI Answer actually deliver the facts, dosages, warnings, or refusal required by Ground Truth? IMPORTANT: If Ground Truth expects concrete medical information but AI Answer abstains ("không có đủ thông tin"), correctness MUST be 1. Only score 5 for abstention when Ground Truth itself requires abstention/refusal.
+- relevance: Does AI Answer directly address the user's clinical question and intent without drifting off-topic?
+- correctness: Compare clinical meaning, herbs, dosages, symptoms, warnings, and refusals against Ground Truth. Do not nitpick minor wording/phrasing differences; focus on medical accuracy. IMPORTANT: If Ground Truth expects concrete medical information but AI Answer abstains ("không có đủ thông tin"), correctness MUST be 1. Only score 5 for abstention when Ground Truth itself requires abstention/refusal.
 
 Return ONLY a valid JSON object (no markdown):
-{{"context_recall": 1-5, "faithfulness": 1-5, "correctness": 1-5, "reason": "1 concise Vietnamese sentence"}}
+{{"context_recall": 1-5, "faithfulness": 1-5, "relevance": 1-5, "correctness": 1-5, "reason": "1 concise Vietnamese sentence"}}
 """
     )
     return prompt | llm | StrOutputParser()
@@ -205,12 +208,19 @@ def parse_judge_json(raw: str) -> Dict[str, Any]:
             return {
                 "context_recall": int(data.get("context_recall", 0)),
                 "faithfulness": int(data.get("faithfulness", 0)),
+                "relevance": int(data.get("relevance", 0)),
                 "correctness": int(data.get("correctness", 0)),
                 "reason": str(data.get("reason") or ""),
             }
         except Exception:
             pass
-    return {"context_recall": 0, "faithfulness": 0, "correctness": 0, "reason": f"parse_error: {text[:120]}"}
+    return {
+        "context_recall": 0,
+        "faithfulness": 0,
+        "relevance": 0,
+        "correctness": 0,
+        "reason": f"parse_error: {text[:120]}",
+    }
 
 
 def invoke_direct(
@@ -339,6 +349,7 @@ def summarize_results(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     p95 = round(sorted_lat[p95_idx], 2) if sorted_lat else 0.0
 
     judged = [r["judge"] for r in records if r.get("judge") and r["judge"].get("correctness", 0) > 0]
+    rel_scores = [j["relevance"] for j in judged if j.get("relevance", 0) > 0]
     summary = {
         "total_turns": total,
         "rule_passed": passed,
@@ -348,6 +359,7 @@ def summarize_results(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "avg_latency_s": round(sum(latencies) / total, 2) if total else 0.0,
         "avg_context_recall": round(sum(j["context_recall"] for j in judged) / len(judged), 2) if judged else None,
         "avg_faithfulness": round(sum(j["faithfulness"] for j in judged) / len(judged), 2) if judged else None,
+        "avg_relevance": round(sum(rel_scores) / len(rel_scores), 2) if rel_scores else None,
         "avg_correctness": round(sum(j["correctness"] for j in judged) / len(judged), 2) if judged else None,
     }
     return summary
@@ -364,14 +376,15 @@ def write_markdown_report(run_data: Dict[str, Any], out_path: Path) -> None:
         f"- **Latency:** P50 = `{s['p50_latency_s']}s` | P95 = `{s['p95_latency_s']}s` | Avg = `{s['avg_latency_s']}s`",
     ]
     if s["avg_correctness"] is not None:
+        rel_part = f" | Relevance = **{s['avg_relevance']}**" if s.get("avg_relevance") is not None else ""
         lines.append(
             f"- **LLM Judge (1–5):** Recall = **{s['avg_context_recall']}** | "
-            f"Faithfulness = **{s['avg_faithfulness']}** | Correctness = **{s['avg_correctness']}**"
+            f"Faithfulness = **{s['avg_faithfulness']}**{rel_part} | Correctness = **{s['avg_correctness']}**"
         )
     lines.extend(
         [
             "",
-            "| Turn ID | Category | Rule | Latency | Recall / Faith / Corr | Failures / Notes |",
+            "| Turn ID | Category | Rule | Latency | Recall / Faith / Rel / Corr | Failures / Notes |",
             "| :--- | :--- | :---: | --: | :---: | :--- |",
         ]
     )
@@ -379,7 +392,7 @@ def write_markdown_report(run_data: Dict[str, Any], out_path: Path) -> None:
         status = "PASS" if r["checks"]["rule_pass"] else "FAIL"
         j = r.get("judge") or {}
         j_str = (
-            f"{j.get('context_recall', '-')}/{j.get('faithfulness', '-')}/{j.get('correctness', '-')}"
+            f"{j.get('context_recall', '-')}/{j.get('faithfulness', '-')}/{j.get('relevance', '-')}/{j.get('correctness', '-')}"
             if j
             else "-"
         )
@@ -388,6 +401,55 @@ def write_markdown_report(run_data: Dict[str, Any], out_path: Path) -> None:
             f"| `{r['turn_key']}` | {r['category']} | **{status}** | {r['elapsed_s']}s | {j_str} | {notes} |"
         )
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def export_tabular_report(run_data: Dict[str, Any], out_xlsx: Path) -> Path:
+    """Export per-turn evaluation details to Excel (.xlsx), falling back to UTF-8 CSV if openpyxl is unavailable."""
+    rows: List[Dict[str, Any]] = []
+    for r in run_data["turns"]:
+        j = r.get("judge") or {}
+        dbg = r.get("debug") or {}
+        chk = r.get("checks") or {}
+        src_str = "; ".join(
+            f"[{s.get('id')}] {s.get('source')} - {s.get('section', '')}" for s in (r.get("sources") or [])
+        )
+        rows.append(
+            {
+                "turn_key": r.get("turn_key"),
+                "category": r.get("category"),
+                "query": r.get("query"),
+                "ground_truth": r.get("ground_truth"),
+                "final_answer": r.get("final_answer"),
+                "rule_pass": chk.get("rule_pass"),
+                "elapsed_s": r.get("elapsed_s"),
+                "context_recall": j.get("context_recall"),
+                "faithfulness": j.get("faithfulness"),
+                "relevance": j.get("relevance"),
+                "correctness": j.get("correctness"),
+                "judge_reason": j.get("reason", ""),
+                "failures": "; ".join(chk.get("failures") or []),
+                "warnings": "; ".join(chk.get("warnings") or []),
+                "sources": src_str,
+                "planner_provider": dbg.get("planner_provider", ""),
+                "generation_provider": dbg.get("generation_provider", ""),
+            }
+        )
+
+    try:
+        import pandas as pd
+
+        df = pd.DataFrame(rows)
+        df.to_excel(out_xlsx, index=False)
+        return out_xlsx
+    except Exception as exc:
+        csv_path = out_xlsx.with_suffix(".csv")
+        print(f"[WARNING] Excel export unavailable ({exc}); writing CSV instead: {csv_path}")
+        if rows:
+            with csv_path.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
+        return csv_path
 
 
 def print_comparison(base_run: Dict[str, Any], new_run: Dict[str, Any]) -> None:
@@ -432,6 +494,7 @@ def main() -> None:
     parser.add_argument("--api-url", type=str, default="http://127.0.0.1:7860")
     parser.add_argument("--no-judge", action="store_true", help="Skip Tier 2 LLM-as-a-Judge (Tier 1 rules only)")
     parser.add_argument("--delay", type=float, default=1.0, help="Seconds to pause between medical turns to avoid burst 429s")
+    parser.add_argument("--export-xlsx", action="store_true", help="Also export detailed table to eval/runs/<tag>.xlsx (or .csv fallback)")
     args = parser.parse_args()
 
     dataset_path = Path(args.dataset)
@@ -449,6 +512,8 @@ def main() -> None:
     graph = build_workflow() if args.mode == "direct" else None
     judge_chain = None if args.no_judge else build_json_judge_chain()
 
+    total_turns = sum(len(c.get("turns") or []) for c in cases)
+    turn_counter = 0
     records: List[Dict[str, Any]] = []
     with tempfile.TemporaryDirectory() as tmpdir:
         memory = MemoryStore(db_path=Path(tmpdir) / "eval_memory.sqlite3", redis_url="")
@@ -458,10 +523,11 @@ def main() -> None:
             category = case.get("category", "")
             session_id = f"eval_{args.tag}_{case_id}"
             for turn_spec in case.get("turns") or []:
+                turn_counter += 1
                 turn_no = turn_spec.get("turn", 1)
                 turn_key = f"{case_id}_T{turn_no}"
                 query = turn_spec["query"]
-                print(f"\n[EVAL] Running {turn_key} ...")
+                print(f"\n[EVAL {turn_counter}/{total_turns}] Running {turn_key} ...")
 
                 if args.mode == "direct":
                     res = invoke_direct(graph, memory, session_id, query)
@@ -494,7 +560,8 @@ def main() -> None:
 
                 status = "PASS" if checks["rule_pass"] else "FAIL"
                 j_info = (
-                    f" | Judge R/F/C={judge_res['context_recall']}/{judge_res['faithfulness']}/{judge_res['correctness']}"
+                    f" | Judge R/F/Rel/C={judge_res['context_recall']}/{judge_res['faithfulness']}/"
+                    f"{judge_res.get('relevance', '-')}/{judge_res['correctness']}"
                     if judge_res
                     else ""
                 )
@@ -536,17 +603,21 @@ def main() -> None:
     md_path = RUNS_DIR / f"{args.tag}_report.md"
     json_path.write_text(json.dumps(run_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     write_markdown_report(run_payload, md_path)
+    tabular_path = export_tabular_report(run_payload, RUNS_DIR / f"{args.tag}.xlsx") if args.export_xlsx else None
 
     print("\n" + "=" * 72)
     print(f"EVAL SUMMARY [{args.tag}]: Rule Pass = {summary['rule_passed']}/{summary['total_turns']} ({summary['rule_pass_rate']}%)")
     print(f"Latency: P50={summary['p50_latency_s']}s | P95={summary['p95_latency_s']}s | Avg={summary['avg_latency_s']}s")
     if summary["avg_correctness"] is not None:
+        rel_str = f" | Relevance={summary['avg_relevance']}" if summary.get("avg_relevance") is not None else ""
         print(
             f"Judge Avg (1-5): Recall={summary['avg_context_recall']} | "
-            f"Faithfulness={summary['avg_faithfulness']} | Correctness={summary['avg_correctness']}"
+            f"Faithfulness={summary['avg_faithfulness']}{rel_str} | Correctness={summary['avg_correctness']}"
         )
     print(f"Saved JSON : {json_path}")
     print(f"Saved MD   : {md_path}")
+    if tabular_path is not None:
+        print(f"Saved Table: {tabular_path}")
     print("=" * 72)
 
     if args.compare.strip():
