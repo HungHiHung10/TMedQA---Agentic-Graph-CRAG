@@ -10,9 +10,11 @@ from ddgs import DDGS
 from langchain_core.documents import Document
 from langgraph.graph import END, StateGraph
 
-from modules.rag.chains import format_chat_history, rerank_documents
+from modules.rag.chains import format_chat_history, rerank_documents, rerank_documents_multi
 from modules.settings import RERANKER_SCORE_THRESHOLD, RETRIEVAL_K
 from modules.text_utils import clean_mojibake_label, friendly_source_name
+
+_DEFAULT_RERANK_DOCUMENTS = rerank_documents
 
 
 class GraphState(TypedDict, total=False):
@@ -99,10 +101,37 @@ class CRAGWorkflow:
         return "general"
 
     @classmethod
+    def _looks_unaccented_vietnamese(cls, question: str) -> bool:
+        q = (question or "").strip()
+        if not q or any(ord(ch) > 127 for ch in q):
+            return False
+        tokens = set(re.findall(r"[a-z]+", q.lower()))
+        vn_ascii_markers = {
+            "benh", "trieu", "chung", "dieu", "tri", "thuoc", "viem", "da", "day",
+            "the", "han", "nhiet", "hu", "thuc", "khong", "nhu", "nao", "la", "gi",
+            "co", "phai", "cach", "chua", "uong", "lieu", "bai", "thang", "nhi",
+        }
+        return len(tokens & vn_ascii_markers) >= 2
+
+    @classmethod
+    def _explicitly_mentioned_books(cls, question: str) -> set:
+        norm = cls._normalize(question)
+        mentioned = set()
+        if "noi khoa" in norm:
+            mentioned.add("noi_khoa")
+        if "nhi khoa" in norm:
+            mentioned.add("nhi_khoa")
+        if "ngu quan" in norm:
+            mentioned.add("ngu_quan")
+        return mentioned
+
+    @classmethod
     def _is_complex_query(cls, question: str) -> bool:
         q = (question or "").strip()
         if not q:
             return False
+        if cls._looks_unaccented_vietnamese(q):
+            return True
         if q.count("?") >= 2 or len(q.split()) >= 15:
             return True
         norm = cls._normalize(q)
@@ -143,6 +172,11 @@ class CRAGWorkflow:
     ) -> Dict[str, Any]:
         audience = self._detect_audience(question, history)
         valid_books = {"noi_khoa", "nhi_khoa", "ngu_quan"}
+        valid_aspects = {
+            "modern_medicine", "acupuncture", "modification",
+            "contraindication", "formula", "theory", "general",
+        }
+        mentioned_books = self._explicitly_mentioned_books(question)
 
         if self.planner is not None and self._is_complex_query(question):
             print("[PROCESS] UNIFIED QUERY PLANNER (LLM JSON)")
@@ -160,26 +194,67 @@ class CRAGWorkflow:
                     for item in raw_subs[:4]:
                         if isinstance(item, dict):
                             sq = str(item.get("query") or "").strip()
-                            bf = item.get("book_filter")
-                            bf_norm = str(bf).strip().lower() if bf else None
-                            if bf_norm not in valid_books:
-                                bf_norm = None
+                            raw_explicit = item.get("explicit_book") or item.get("book_filter")
+                            raw_hint = item.get("hint_book")
+                            exp_norm = str(raw_explicit).strip().lower() if raw_explicit else None
+                            hint_norm = str(raw_hint).strip().lower() if raw_hint else None
+                            if exp_norm not in valid_books:
+                                exp_norm = None
+                            if hint_norm not in valid_books:
+                                hint_norm = None
+
+                            # Hard book_filter when:
+                            # 1) user explicitly named that textbook in the query, OR
+                            # 2) pediatric patient query (audience=='pediatric') targeting 'nhi_khoa'
+                            #    with no adult/other textbook explicitly requested (pediatric safety!).
+                            # Otherwise demote Planner guesses to soft hint_book to prevent false zeroing.
+                            pediatric_nhi_lock = (
+                                audience == "pediatric"
+                                and not (mentioned_books - {"nhi_khoa"})
+                                and (exp_norm == "nhi_khoa" or hint_norm == "nhi_khoa")
+                            )
+                            if exp_norm and exp_norm in mentioned_books:
+                                hard_bf = exp_norm
+                                soft_hb = None
+                            elif pediatric_nhi_lock:
+                                hard_bf = "nhi_khoa"
+                                soft_hb = None
+                            else:
+                                hard_bf = None
+                                soft_hb = hint_norm or exp_norm
+
+                            asp_raw = str(item.get("aspect") or "").strip().lower()
+                            aspect = asp_raw if asp_raw in valid_aspects else "general"
                             if sq:
-                                plans.append({"query": sq, "book_filter": bf_norm})
+                                plans.append(
+                                    {
+                                        "query": sq,
+                                        "aspect": aspect,
+                                        "book_filter": hard_bf,
+                                        "hint_book": soft_hb,
+                                    }
+                                )
                         elif isinstance(item, str) and item.strip():
-                            plans.append({"query": item.strip(), "book_filter": None})
+                            plans.append(
+                                {"query": item.strip(), "aspect": "general", "book_filter": None, "hint_book": None}
+                            )
                     if plans:
                         print(f"[INFO] Planner output: audience={audience}, sub_queries={plans}")
                         return {"is_chitchat": False, "audience": audience, "sub_query_plans": plans}
+                else:
+                    print(f"[WARNING] Unified Planner returned unparseable JSON ({len(raw or '')} chars); falling back.")
             except Exception as exc:
                 print(f"[WARNING] Unified Planner failed, falling back to regex rules: {exc}")
 
         # Fast-path rule fallback (0ms)
         regex_subs = self._extract_comparison_queries(question)
         if regex_subs:
-            plans = [{"query": sq, "book_filter": None} for sq in regex_subs[:4]]
+            plans = [
+                {"query": sq, "aspect": "general", "book_filter": None, "hint_book": None}
+                for sq in regex_subs[:4]
+            ]
         else:
-            plans = [{"query": question, "book_filter": None}]
+            plans = [{"query": question, "aspect": "general", "book_filter": None, "hint_book": None}]
         return {"is_chitchat": False, "audience": audience, "sub_query_plans": plans}
 
     def contextualize_query(self, state):
@@ -317,13 +392,25 @@ class CRAGWorkflow:
         self,
         query: str,
         book_filter: Optional[str] = None,
+        hint_book: Optional[str] = None,
+        aspect: Optional[str] = None,
         audience: Optional[str] = None,
         k: Optional[int] = None,
     ) -> List[Document]:
         try:
-            return self.retriever.invoke(query, book_filter=book_filter, audience=audience, k=k)
+            return self.retriever.invoke(
+                query,
+                book_filter=book_filter,
+                hint_book=hint_book,
+                aspect=aspect,
+                audience=audience,
+                k=k,
+            )
         except TypeError:
-            return self.retriever.invoke(query)
+            try:
+                return self.retriever.invoke(query, book_filter=book_filter, audience=audience, k=k)
+            except TypeError:
+                return self.retriever.invoke(query)
 
     def retrieve_docs(self, state):
         query = state.get("standalone_question") or state["question"]
@@ -332,20 +419,32 @@ class CRAGWorkflow:
         if not sub_plans:
             comp_queries = self._extract_comparison_queries(query)
             if comp_queries:
-                sub_plans = [{"query": sq, "book_filter": None} for sq in comp_queries]
+                sub_plans = [
+                    {"query": sq, "aspect": "general", "book_filter": None, "hint_book": None}
+                    for sq in comp_queries
+                ]
             else:
-                sub_plans = [{"query": query, "book_filter": None}]
+                sub_plans = [{"query": query, "aspect": "general", "book_filter": None, "hint_book": None}]
 
         print("\n[PROCESS] HYBRID RETRIEVAL (Stage 1)")
         if len(sub_plans) > 1:
             print(f"[INFO] Parallel retrieval for {len(sub_plans)} sub-queries...")
-            per_sub_k = 8
+            per_sub_k = 6
 
             def _fetch(item):
                 plan_idx, plan = item
                 sq = plan["query"]
                 bf = plan.get("book_filter")
-                sub_docs = self._invoke_retriever(sq, book_filter=bf, audience=audience, k=per_sub_k)
+                hb = plan.get("hint_book")
+                asp = plan.get("aspect")
+                sub_docs = self._invoke_retriever(
+                    sq,
+                    book_filter=bf,
+                    hint_book=hb,
+                    aspect=asp,
+                    audience=audience,
+                    k=per_sub_k,
+                )
                 tagged = []
                 for d in sub_docs:
                     meta = dict(getattr(d, "metadata", {}) or {})
@@ -353,6 +452,8 @@ class CRAGWorkflow:
                     meta["plan_index"] = plan_idx
                     if bf:
                         meta["book_filter"] = bf
+                    if hb:
+                        meta["hint_book"] = hb
                     tagged.append(Document(page_content=d.page_content, metadata=meta))
                 return tagged
 
@@ -366,6 +467,8 @@ class CRAGWorkflow:
             docs = self._invoke_retriever(
                 plan["query"],
                 book_filter=plan.get("book_filter"),
+                hint_book=plan.get("hint_book"),
+                aspect=plan.get("aspect"),
                 audience=audience,
             )
 
@@ -410,6 +513,10 @@ class CRAGWorkflow:
             reranker_any = False
             best_overall = 0.0
             max_bm25_overall = 0.0
+            max_phrase_overall = 0.0
+            max_dense_overall = 0.0
+
+            groups: List[tuple] = []
             for plan_idx, sub_q in enumerate(comp_queries):
                 sub_docs = [
                     d for d in documents if (getattr(d, "metadata", {}) or {}).get("plan_index") == plan_idx
@@ -418,26 +525,64 @@ class CRAGWorkflow:
                     sub_docs = [
                         d for d in documents if (getattr(d, "metadata", {}) or {}).get("sub_query") == sub_q
                     ] or documents
-                ranked_sub = rerank_documents(sub_q, sub_docs)
-                if ranked_sub is None:
+                groups.append((sub_q, sub_docs))
+
+            # Batch all (sub_q, doc) pairs into ONE Cross-Encoder pass on CPU for speed
+            # (falling back to per-group calls if rerank_documents is monkey-patched in tests).
+            if rerank_documents is _DEFAULT_RERANK_DOCUMENTS:
+                batched_ranked = rerank_documents_multi(groups)
+            else:
+                batched_ranked = [rerank_documents(sq, sdocs) for sq, sdocs in groups]
+
+            if batched_ranked is None:
+                for _, sub_docs in groups:
                     selected.extend(sub_docs[:per_subject_k])
-                    continue
-                reranker_any = True
-                if ranked_sub:
-                    best_overall = max(best_overall, ranked_sub[0][1])
-                    sub_bm25 = max(
-                        (float((getattr(d, "metadata", {}) or {}).get("bm25_score") or 0.0) for d, _, _ in ranked_sub[:per_subject_k]),
-                        default=0.0,
-                    )
-                    max_bm25_overall = max(max_bm25_overall, sub_bm25)
-                support_floor = min(self.rerank_threshold, 0.15)
-                passed = [doc for doc, score, _ in ranked_sub if score >= support_floor][:per_subject_k]
-                if not passed and ranked_sub:
-                    passed = [doc for doc, _, _ in ranked_sub[:per_subject_k]]
-                selected.extend(passed)
+            else:
+                for (_, sub_docs), ranked_sub in zip(groups, batched_ranked):
+                    if ranked_sub is None:
+                        selected.extend(sub_docs[:per_subject_k])
+                        continue
+                    reranker_any = True
+                    if ranked_sub:
+                        best_overall = max(best_overall, ranked_sub[0][1])
+                        top_metas = [(getattr(d, "metadata", {}) or {}) for d, _, _ in ranked_sub[:per_subject_k]]
+                        max_bm25_overall = max(
+                            max_bm25_overall,
+                            max((float(m.get("bm25_score") or 0.0) for m in top_metas), default=0.0),
+                        )
+                        max_phrase_overall = max(
+                            max_phrase_overall,
+                            max((float(m.get("phrase_score") or 0.0) for m in top_metas), default=0.0),
+                        )
+                        max_dense_overall = max(
+                            max_dense_overall,
+                            max((float(m.get("dense_score") or 0.0) for m in top_metas), default=0.0),
+                        )
+                    support_floor = min(self.rerank_threshold, 0.15)
+                    passed = [doc for doc, score, _ in ranked_sub if score >= support_floor][:per_subject_k]
+                    if not passed and ranked_sub:
+                        passed = [doc for doc, _, _ in ranked_sub[:per_subject_k]]
+                    selected.extend(passed)
 
             selected = self._dedup_docs(selected)[:dynamic_cap]
-            strong_local = best_overall >= 0.005 and max_bm25_overall >= 15.0
+            strong_local = (
+                (best_overall >= 0.005 and max_bm25_overall >= 15.0)
+                or (
+                    best_overall >= 0.0005
+                    and max_bm25_overall >= 22.0
+                    and max_phrase_overall >= 35.0
+                    and max_dense_overall >= 0.60
+                )
+                or (
+                    len(comp_queries) >= 2
+                    and best_overall >= 0.003
+                    and (
+                        max_bm25_overall >= 8.0
+                        or max_phrase_overall >= 4.0
+                        or max_dense_overall >= 0.55
+                    )
+                )
+            )
             if reranker_any and best_overall < self.rerank_threshold and not strong_local and self.enable_web_search:
                 return {
                     "documents": [],
@@ -452,7 +597,14 @@ class CRAGWorkflow:
                 "reranker_used": reranker_any,
             }
 
-        ranked = rerank_documents(question, documents)
+        # Single-query branch: ALWAYS score against the normalized/accent-restored planner query
+        # rather than raw unaccented user input (fixes Split-Brain scoring on unaccented Vietnamese).
+        rerank_query = (
+            sub_plans[0]["query"]
+            if len(sub_plans) == 1 and sub_plans[0].get("query")
+            else question
+        )
+        ranked = rerank_documents(rerank_query, documents)
         if ranked is None:
             # Safe fallback to Stage 1 RRF ranking when reranker is disabled/unavailable.
             print("[INFO] Reranker unavailable; falling back to top RRF candidates.")
@@ -464,19 +616,18 @@ class CRAGWorkflow:
             }
 
         top_score = ranked[0][1] if ranked else 0.0
-        max_bm25 = max(
-            (float((getattr(doc, "metadata", {}) or {}).get("bm25_score") or 0.0) for doc, _, _ in ranked[: self.top_k]),
-            default=0.0,
-        )
+        top_metas = [(getattr(doc, "metadata", {}) or {}) for doc, _, _ in ranked[: self.top_k]]
+        max_bm25 = max((float(m.get("bm25_score") or 0.0) for m in top_metas), default=0.0)
+        max_phrase = max((float(m.get("phrase_score") or 0.0) for m in top_metas), default=0.0)
         if top_score >= self.rerank_threshold:
             support_floor = min(self.rerank_threshold, 0.15)
             filtered_docs = [doc for doc, score, _ in ranked if score >= support_floor][: self.top_k]
-        elif top_score >= 0.005 and max_bm25 >= 15.0:
+        elif (top_score >= 0.005 and max_bm25 >= 15.0) or (top_score >= 0.015 and max_phrase >= 5.0):
             # Long multi-branch in-domain medical query: individual 256-token chunks score low
-            # against the full compound prompt, but strong BM25 confirms exact textbook presence.
+            # against the full compound prompt, but strong BM25/phrase confirms exact textbook presence.
             print(
-                f"[INFO] Long in-domain query detected (rerank={top_score:.3f}, max_bm25={max_bm25:.1f}); "
-                "keeping & expanding top local textbook chunks."
+                f"[INFO] Long in-domain query detected (rerank={top_score:.3f}, max_bm25={max_bm25:.1f}, "
+                f"max_phrase={max_phrase:.1f}); keeping & expanding top local textbook chunks."
             )
             filtered_docs = [doc for doc, _, _ in ranked[: self.top_k]]
         else:

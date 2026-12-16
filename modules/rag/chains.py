@@ -84,6 +84,21 @@ def _is_already_sigmoid(reranker) -> bool:
     return "sigmoid" in type(act).__name__.lower()
 
 
+def _normalize_rerank_scores(reranker, raw_array: np.ndarray) -> np.ndarray:
+    # sentence-transformers CrossEncoder applies Sigmoid() by default for 1-logit rerankers.
+    # Avoid double-sigmoid (which would map 0.0 to 0.5 and break CRAG web-search routing).
+    if _is_already_sigmoid(reranker) and np.all((raw_array >= 0.0) & (raw_array <= 1.0)):
+        return raw_array
+    return _sigmoid(raw_array)
+
+
+def _trim_for_rerank(doc: Document, max_chars: int = 1400) -> str:
+    text = getattr(doc, "page_content", str(doc)) or ""
+    if len(text) > max_chars:
+        return text[:max_chars]
+    return text
+
+
 def rerank_documents(
     question: str,
     documents: Sequence[Document],
@@ -103,7 +118,7 @@ def rerank_documents(
     if not doc_list:
         return []
 
-    pairs = [(question, getattr(doc, "page_content", str(doc)) or "") for doc in doc_list]
+    pairs = [(question, _trim_for_rerank(doc)) for doc in doc_list]
     try:
         try:
             raw_scores = reranker.predict(pairs, batch_size=batch_size, show_progress_bar=False)
@@ -118,12 +133,7 @@ def rerank_documents(
         print("[WARNING] Re-ranker output length mismatch; falling back to RRF ranking.")
         return None
 
-    # sentence-transformers CrossEncoder applies Sigmoid() by default for 1-logit rerankers.
-    # Avoid double-sigmoid (which would map 0.0 to 0.5 and break CRAG web-search routing).
-    if _is_already_sigmoid(reranker) and np.all((raw_array >= 0.0) & (raw_array <= 1.0)):
-        norm_array = raw_array
-    else:
-        norm_array = _sigmoid(raw_array)
+    norm_array = _normalize_rerank_scores(reranker, raw_array)
 
     ranked: List[Tuple[Document, float, float]] = []
     for doc, norm_score, raw_score in zip(doc_list, norm_array.tolist(), raw_array.tolist()):
@@ -135,6 +145,65 @@ def rerank_documents(
 
     ranked.sort(key=lambda item: item[1], reverse=True)
     return ranked
+
+
+def rerank_documents_multi(
+    groups: Sequence[Tuple[str, Sequence[Document]]],
+    batch_size: int = 16,
+) -> Optional[List[List[Tuple[Document, float, float]]]]:
+    """Score multiple (sub_query, docs) groups in ONE batched Cross-Encoder forward pass."""
+    reranker = get_reranker()
+    if reranker is None:
+        return None
+
+    all_pairs: List[Tuple[str, str]] = []
+    doc_lists: List[List[Document]] = []
+    spans: List[Tuple[int, int]] = []
+
+    for sub_q, docs in groups:
+        dlist = list(docs or [])
+        doc_lists.append(dlist)
+        start = len(all_pairs)
+        for doc in dlist:
+            all_pairs.append((sub_q, _trim_for_rerank(doc)))
+        spans.append((start, len(all_pairs)))
+
+    if not all_pairs:
+        return [[] for _ in groups]
+
+    try:
+        try:
+            raw_scores = reranker.predict(all_pairs, batch_size=batch_size, show_progress_bar=False)
+        except TypeError:
+            raw_scores = reranker.predict(all_pairs)
+    except Exception as exc:
+        print(f"[WARNING] Multi-group re-ranker scoring failed ({exc}); falling back to RRF ranking.")
+        return None
+
+    raw_array = np.asarray(raw_scores, dtype=np.float64).ravel()
+    if raw_array.shape[0] != len(all_pairs):
+        print("[WARNING] Multi-group re-ranker output length mismatch; falling back to RRF ranking.")
+        return None
+
+    norm_array = _normalize_rerank_scores(reranker, raw_array)
+
+    grouped_results: List[List[Tuple[Document, float, float]]] = []
+    for dlist, (start, end) in zip(doc_lists, spans):
+        ranked: List[Tuple[Document, float, float]] = []
+        for doc, norm_score, raw_score in zip(
+            dlist,
+            norm_array[start:end].tolist(),
+            raw_array[start:end].tolist(),
+        ):
+            metadata = dict(getattr(doc, "metadata", {}) or {})
+            metadata["rerank_score"] = round(float(norm_score), 4)
+            metadata["rerank_raw_score"] = round(float(raw_score), 4)
+            scored_doc = Document(page_content=doc.page_content, metadata=metadata)
+            ranked.append((scored_doc, float(norm_score), float(raw_score)))
+        ranked.sort(key=lambda item: item[1], reverse=True)
+        grouped_results.append(ranked)
+
+    return grouped_results
 
 
 def rerank_score(question: str, document: str) -> Optional[float]:
@@ -187,26 +256,40 @@ Rules:
 def build_planner(llm):
     sys_prompt = """
 You are a query planner for a Vietnamese Traditional Medicine (YHCT) RAG system covering 3 textbook groups:
-- "noi_khoa": Internal Medicine YHCT (adult diseases, Thương hàn, Thấp tim, Trúng phong, Cao huyết áp, Tiêu chảy người lớn, etc.)
-- "nhi_khoa": Pediatrics YHCT (children/infants: trẻ, bé, tháng tuổi, kinh phong, chỉ văn tay, tiêu chảy trẻ em, sốt xuất huyết trẻ em, etc.)
-- "ngu_quan": ENT, Eyes, Mouth, Skin YHCT (mắt, ngũ luân, nội chướng, tai, viêm tai giữa, Menier, mũi, họng, bạch hầu, nhũ nga, chàm bìu, vẩy nến, etc.)
+- "noi_khoa": Internal Medicine YHCT (adult diseases, lý luận tạng tượng, bát pháp, Thương hàn, Viêm phổi, Xơ gan, Loét dạ dày, Viêm cầu thận, Hen suyễn, Rối loạn thần kinh tim, etc.)
+- "nhi_khoa": Pediatrics YHCT (children/infants and childhood diseases: trẻ, bé, tháng tuổi, Sởi, Quai bị, Ho gà, Bạch hầu, Thủy đậu, Đái dầm, Suy dinh dưỡng, Kinh phong, Tiêu chảy trẻ em, Sốt xuất huyết trẻ em, etc.)
+- "ngu_quan": ENT, Eyes, Mouth, Skin YHCT (mắt, teo dây thần kinh thị giác, ngũ luân, nội chướng, tai, điếc, Menier, mũi, họng, viêm họng, viêm amidan, nhũ nga, mày đay, chàm, vẩy nến, bệnh ngoài da, etc.)
 
 Return ONLY a valid JSON object (no markdown fences, no commentary) with this exact schema:
 {{
   "intent": "chitchat" or "medical",
   "audience": "pediatric" or "general",
   "sub_queries": [
-    {{"query": "concise Vietnamese search query preserving medical terms & diacritics", "book_filter": "noi_khoa" | "nhi_khoa" | "ngu_quan" | null}}
+    {{
+      "query": "concise Vietnamese search query with proper diacritics preserving exact disease/herb/formula names",
+      "aspect": "modern_medicine" | "acupuncture" | "modification" | "contraindication" | "formula" | "theory" | "general",
+      "explicit_book": "noi_khoa" | "nhi_khoa" | "ngu_quan" | null,
+      "hint_book": "noi_khoa" | "nhi_khoa" | "ngu_quan" | null
+    }}
   ]
 }}
 
 Rules:
+- ALWAYS restore accurate Vietnamese diacritics in "query" if the user wrote without accents.
 - Set "audience": "pediatric" if the question mentions trẻ, bé, trẻ em, tháng tuổi, or nhi khoa; else "general".
-- Decompose complex questions into 2 to 4 focused sub_queries (max 4) when the question compares 2+ diseases/books, asks multiple independent clinical aspects, or lists multiple formulas/contraindications.
-- If the question explicitly compares two textbooks (e.g. "Nội khoa YHCT" vs "Nhi khoa YHCT"), emit a separate sub_query for each textbook with its exact "book_filter".
-- If the question is pediatric and does NOT ask about adult books, set "book_filter": "nhi_khoa" on pediatric sub_queries.
+- Decompose complex questions into 2 to 4 focused sub_queries (max 4) when comparing 2+ diseases/books, asking multiple independent clinical aspects, or listing multiple formulas/contraindications.
 - Keep simple single-topic questions as 1 sub_query.
-- Preserve exact Vietnamese medical terms, herbs, and formula names.
+- "explicit_book": set ONLY when the user explicitly names a textbook in the prompt (e.g. "sách Nội khoa", "sách Nhi khoa", "sách Bệnh Ngũ Quan") for that sub_query. Otherwise MUST be null!
+- "hint_book": your best soft textbook guess ("noi_khoa", "nhi_khoa", or "ngu_quan") when "explicit_book" is null. For childhood infectious/pediatric diseases (sởi, quai bị, ho gà, đái dầm, suy dinh dưỡng), prefer "nhi_khoa".
+- "aspect": choose the most specific target aspect:
+  - "modern_medicine": asks about Y học hiện đại / YHHĐ / tây y drugs (Digitalis, Corticoid, Hypothiazit, kháng sinh, etc.).
+  - "acupuncture": asks about châm cứu, huyệt, tiến kim, vê kim, cứu.
+  - "contraindication": asks about chống chỉ định, không nên dùng, cấm, lưu ý an toàn, phép hạ/thổ có được dùng không.
+  - "modification": asks about gia giảm, gia thêm vị thuốc theo triệu chứng.
+  - "formula": asks about thành phần, liều lượng, cách sắc/bào chế bài thuốc.
+  - "theory": asks about lý luận cơ bản, tạng tượng, quan hệ biểu lý, âm dương ngũ hành.
+  - "general": definitions, symptoms, general overview.
+- Preserve exact Vietnamese medical terms, disease names, herbs, and formula names in every "query".
 """
     prompt = ChatPromptTemplate.from_messages([
         ("system", sys_prompt),
@@ -241,6 +324,7 @@ Rules:
 - Be concise, practical, and faithful to the retrieved context.
 - Do not confuse similar medical terms. For example, "chung ung" is not "ung thu", and "chung ty" is not "chung te".
 - Cite the most relevant source markers such as [1], [2] when making claims.
+- For multi-part comparisons, multi-disease, or fact-check questions, address each disease/claim explicitly one by one with its own citation (and if one specific part is missing from the context, note that part separately without discarding the supported parts).
 - Do not provide diagnosis, prescription, or dosage advice beyond what the context directly supports.
 - Do NOT append a medical disclaimer ("Lưu ý:...") or a "Nguồn:" / "Sources:" list at the end; the system appends them automatically.
 {safety_note}

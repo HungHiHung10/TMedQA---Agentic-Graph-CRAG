@@ -234,6 +234,86 @@ class TestCRAGRerankerWorkflow(unittest.TestCase):
             self.assertEqual(sources, {"noi-khoa-y-hoc-co-truyen.docx", "nhi-khoa-y-hoc-co-truyen.docx"})
             self.assertEqual(generator.calls[-1]["audience"], "pediatric")
 
+    def test_v2_unaccented_single_query_reranks_with_accented_planner_query_and_soft_hint(self):
+        class CaptureRetriever:
+            def __init__(self):
+                self.calls = []
+
+            def invoke(self, question, book_filter=None, hint_book=None, aspect=None, audience=None, k=None):
+                self.calls.append((question, book_filter, hint_book, aspect, audience, k))
+                return [
+                    Document(
+                        page_content="Viêm loét dạ dày tá tràng thể tỳ vị hư hàn: đau vùng thượng vị, sợ lạnh.",
+                        metadata={"source": "noi-khoa-y-hoc-co-truyen.docx", "chunk_id": "dd1", "bm25_score": 18.0},
+                    )
+                ]
+
+        retriever = CaptureRetriever()
+        planner = DummyChain(
+            '{"intent": "medical", "audience": "general", "sub_queries": ['
+            '{"query": "viêm loét dạ dày tá tràng thể tỳ vị hư hàn triệu chứng", '
+            '"aspect": "general", "explicit_book": "noi_khoa", "hint_book": "noi_khoa"}]}'
+        )
+        rerank_seen_queries = []
+
+        def fake_rerank(q, docs):
+            rerank_seen_queries.append(q)
+            return [(d, 0.88, 0.88) for d in docs]
+
+        workflow = CRAGWorkflow(
+            retriever=retriever,
+            rewriter_chain=DummyChain("rw"),
+            generator_chain=DummyChain("Triệu chứng gồm đau vùng thượng vị [1]."),
+            planner_chain=planner,
+            top_k=4,
+        ).compile()
+
+        with patch("modules.rag.graph.rerank_documents", side_effect=fake_rerank):
+            res = workflow.invoke({
+                "question": "viem loet da day ta trang the ty vi hu han co trieu chung gi?",
+                "documents": [],
+                "generation": "",
+            })
+
+        # Unaccented query must invoke planner and rerank with accented planner query (NOT raw ASCII)
+        self.assertEqual(len(planner.calls), 1)
+        self.assertEqual(rerank_seen_queries[0], "viêm loét dạ dày tá tràng thể tỳ vị hư hàn triệu chứng")
+        # User did NOT name a textbook -> explicit_book must be demoted to soft hint_book (hard book_filter=None)
+        _, hard_bf, soft_hb, aspect, _, _ = retriever.calls[0]
+        self.assertIsNone(hard_bf)
+        self.assertEqual(soft_hb, "noi_khoa")
+        self.assertEqual(aspect, "general")
+        self.assertEqual(res["web_search_needed"], "No")
+
+    def test_v2_rerank_documents_multi_batches_into_single_predict_call(self):
+        from modules.rag.chains import rerank_documents_multi
+
+        class Sigmoid:
+            pass
+
+        class CountingCrossEncoder:
+            activation_fn = Sigmoid()
+
+            def __init__(self):
+                self.predict_calls = 0
+
+            def predict(self, pairs, batch_size=16, show_progress_bar=False):
+                self.predict_calls += 1
+                return [0.2, 0.9, 0.8, 0.1][: len(pairs)]
+
+        enc = CountingCrossEncoder()
+        d1 = Document(page_content="A1", metadata={"chunk_id": "1"})
+        d2 = Document(page_content="A2", metadata={"chunk_id": "2"})
+        d3 = Document(page_content="B1", metadata={"chunk_id": "3"})
+        d4 = Document(page_content="B2", metadata={"chunk_id": "4"})
+
+        with patch("modules.rag.chains.get_reranker", return_value=enc):
+            grouped = rerank_documents_multi([("q1", [d1, d2]), ("q2", [d3, d4])])
+
+        self.assertEqual(enc.predict_calls, 1)
+        self.assertEqual(grouped[0][0][0].metadata["chunk_id"], "2")
+        self.assertEqual(grouped[1][0][0].metadata["chunk_id"], "3")
+
 
 if __name__ == "__main__":
     unittest.main()
