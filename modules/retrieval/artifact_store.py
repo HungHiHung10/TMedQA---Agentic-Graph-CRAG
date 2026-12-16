@@ -109,13 +109,96 @@ SUBSECTION_HEADINGS = {
     "triệu chứng", "triệu chứng:", "chứng trị", "chứng trị:", "điều trị", "điều trị:",
     "phép trị", "phép điều trị", "biện chứng", "phòng bệnh", "phụ phương",
     "bệnh sinh", "biến chứng", "chẩn đoán", "phân loại", "thể bệnh", "tóm tắt",
-    "mục lục", "lời nói đầu", "dẫn nhập",
+    "mục lục", "lời nói đầu", "dẫn nhập", "y học cổ truyền", "y học hiện đại",
+    "điều trị cụ thể", "điều trị bằng y học cổ truyền", "điều trị theo y học cổ truyền",
+    "điều trị theo y học hiện đại", "châm cứu điều trị", "nguyên nhân sinh lý bệnh",
+    "phương pháp điều trị", "cách chữa", "phân thể điều trị",
+}
+
+_NUMBERED_PREFIX_RE = re.compile(
+    r"^(?:[ivxlcdm]+\.|\d+(?:\.\d+)*\.?|\d+\s*[-–]|[a-z]\))\s+",
+    flags=re.IGNORECASE,
+)
+
+_FORMULA_HEADING_PREFIXES = (
+    "bài ", "phương ", "bột ", "hoàn ", "thang ", "tán ", "cao ", "viên ", "thuốc ",
+)
+_FORMULA_HEADING_SUFFIXES = (
+    " thang", " tán", " hoàn", " ẩm", " bột", " cao", " phương", " thang gia giảm",
+)
+_BROAD_CATEGORY_HEADINGS = {
+    "bệnh về mắt", "bệnh ngoài da", "bệnh tai", "bệnh mũi", "bệnh họng",
+    "bệnh ngũ quan", "bệnh ngũ quan y học cổ truyền", "nhà xuất bản y học",
+    "nội khoa học", "nhi khoa y học cổ truyền", "nội khoa y học cổ truyền",
+    "gs. hoàng bảo châu", "cổ truyền", "đông y", "tây y", "tài liệu tham khảo",
+    "mục lục", "lời nói đầu", "phần thứ nhất", "phần thứ hai", "phần thứ ba",
 }
 
 
+def _strip_number_prefix(text: str) -> str:
+    return _NUMBERED_PREFIX_RE.sub("", (text or "").strip()).strip()
+
+
+def _is_numbered_or_subsection(segment: str) -> bool:
+    seg = (segment or "").strip()
+    if not seg:
+        return True
+    if _NUMBERED_PREFIX_RE.match(seg):
+        return True
+    norm = _normalize_text(seg, lowercase=True).rstrip(":").strip()
+    if norm in SUBSECTION_HEADINGS:
+        return True
+    if norm.startswith(("chương ", "phần ", "quyển ", "trang ", "giai đoạn ", "thể ", "thời kỳ ")):
+        return True
+    return False
+
+
+def _is_formula_heading(segment: str) -> bool:
+    seg = (segment or "").strip()
+    if not seg:
+        return False
+    # Strip trailing source citation like "(TỲ VỊ LUẬN)" or "(THƯƠNG HÀN LUẬN)"
+    base = re.sub(r"\s*\([^)]*\)\s*$", "", seg).strip()
+    norm = _normalize_text(base, lowercase=True).rstrip(":").strip()
+    if not norm:
+        return False
+    if norm.startswith(_FORMULA_HEADING_PREFIXES):
+        return True
+    if any(norm.endswith(suf) for suf in _FORMULA_HEADING_SUFFIXES):
+        return True
+    return False
+
+
+def _is_broad_category_heading(segment: str) -> bool:
+    norm = _normalize_text(segment, lowercase=True).rstrip(":").strip()
+    if not norm:
+        return True
+    if norm in _BROAD_CATEGORY_HEADINGS:
+        return True
+    if norm.startswith(("chương ", "phần ", "quyển ", "nhà xuất bản", "mục lục")):
+        return True
+    return False
+
+
+def _is_disease_title(segment: str) -> bool:
+    seg = (segment or "").strip().rstrip(":").strip()
+    if not (3 <= len(seg) <= 90):
+        return False
+    if _is_numbered_or_subsection(seg) or _is_formula_heading(seg) or _is_broad_category_heading(seg):
+        return False
+    letters = [ch for ch in seg if ch.isalpha()]
+    if len(letters) < 2:
+        return False
+    # Disease chapter headers across all 4 textbooks are uppercase titles (e.g. "SỞI", "HO GÀ",
+    # "VIÊM LOÉT DẠ DÀY TÁ TRÀNG", "TEO DÂY THẦN KINH THỊ GIÁC", "TRÚNG THỬ (SAY NẮNG)").
+    upper_ratio = sum(1 for ch in letters if ch.isupper()) / len(letters)
+    return upper_ratio >= 0.85
+
+
 def _enrich_parent_headings(documents: List[Document]) -> List[Document]:
-    """Propagate parent disease headings (e.g. 'TRÚNG THỬ (SAY NẮNG)') to orphan child chunks
-    like 'ĐẠI CƯƠNG' / 'CHỨNG TRỊ' that lost their disease context during flat heading extraction."""
+    """Propagate parent disease headings across ALL textbooks (GS Hoang Bao Chau, Noi Khoa,
+    Nhi Khoa, Benh Ngu Quan) to orphan child chunks ('1. ĐIỀU TRỊ...', 'I. ĐẠI CƯƠNG...',
+    '3. Châm cứu điều trị', formula sub-chunks) that lost their disease context during flat chunking."""
     current_source = None
     active_parent = ""
 
@@ -128,31 +211,52 @@ def _enrich_parent_headings(documents: List[Document]) -> List[Document]:
 
         section = str(meta.get("section") or "").strip()
         kind = str(meta.get("kind") or "text")
-        top_part = section.split(" > ")[0].strip() if section else ""
-        top_norm = _normalize_text(top_part, lowercase=True).rstrip(":")
+        parts = [p.strip() for p in section.split(" > ") if p.strip()]
+        top_part = parts[0] if parts else ""
+        last_part = parts[-1] if parts else ""
 
         if kind == "heading":
-            candidate = (doc.page_content or section).strip().splitlines()[0].strip()
-            cand_norm = _normalize_text(candidate, lowercase=True).rstrip(":")
-            if (
-                candidate
-                and 3 <= len(candidate) <= 90
-                and cand_norm not in SUBSECTION_HEADINGS
-                and not cand_norm.startswith(("chương ", "phần ", "quyển ", "trang "))
-            ):
+            first_line = (doc.page_content or section).strip().splitlines()[0].strip()
+            candidate = first_line or last_part
+            if _is_disease_title(candidate):
                 active_parent = candidate
             continue
 
-        if active_parent and top_norm in SUBSECTION_HEADINGS:
-            if _normalize_text(active_parent, lowercase=True) not in _normalize_text(section, lowercase=True):
-                new_section = f"{active_parent} > {section}" if section else active_parent
-                meta["section"] = new_section
-                meta["parent_heading"] = active_parent
-                # Prepend parent context to content only when the disease title is absent from the body,
-                # so Cross-Encoder Reranker and LLM Generator both see which disease this chunk belongs to.
-                parent_lead = active_parent.split("(")[0].strip()
-                if parent_lead and _normalize_text(parent_lead, lowercase=True) not in _normalize_text(doc.page_content[:250], lowercase=True):
-                    doc.page_content = f"[{active_parent} - {section}]\n{doc.page_content}"
+        # In Noi Khoa / Benh Ngu Quan / Nhi Khoa, many disease chapters start on a `kind=text` chunk
+        # whose section (or trailing section segment) is the ALL-CAPS disease title.
+        if len(parts) == 1 and _is_disease_title(top_part):
+            active_parent = top_part
+            meta["parent_heading"] = active_parent
+            continue
+        if len(parts) >= 2 and _is_disease_title(last_part):
+            active_parent = last_part
+            meta["parent_heading"] = active_parent
+            continue
+
+        if not active_parent:
+            continue
+
+        active_norm = _normalize_text(active_parent, lowercase=True)
+        section_norm = _normalize_text(section, lowercase=True)
+        if active_norm in section_norm:
+            meta["parent_heading"] = active_parent
+            continue
+
+        should_inherit = (
+            not parts
+            or _is_numbered_or_subsection(top_part)
+            or _is_formula_heading(top_part)
+            or (_is_broad_category_heading(top_part) and len(parts) >= 2 and _is_numbered_or_subsection(last_part))
+        )
+        if should_inherit:
+            new_section = f"{active_parent} > {section}" if section else active_parent
+            meta["section"] = new_section
+            meta["parent_heading"] = active_parent
+            # Prepend parent disease context when absent from chunk lead so both
+            # Cross-Encoder Reranker and LLM Generator immediately know which disease this chunk belongs to.
+            parent_lead = active_parent.split("(")[0].strip()
+            if parent_lead and _normalize_text(parent_lead, lowercase=True) not in _normalize_text(doc.page_content[:260], lowercase=True):
+                doc.page_content = f"[{active_parent} - {section}]\n{doc.page_content}"
 
     return documents
 
@@ -162,13 +266,7 @@ def _is_disease_boundary_heading(doc: Document) -> bool:
     if str(meta.get("kind") or "text") != "heading":
         return False
     first_line = (doc.page_content or str(meta.get("section") or "")).strip().splitlines()[0].strip()
-    norm = _normalize_text(first_line, lowercase=True).rstrip(":")
-    if not norm or norm in SUBSECTION_HEADINGS:
-        return False
-    # Ignore short formula-like headings (e.g. "BỘT ỈA CHẢY HÀN", "BÀI 1") so formulas stay attached.
-    if norm.startswith(("bài ", "phương ", "bột ", "hoàn ", "thang ", "tán ", "cao ")):
-        return False
-    return 3 <= len(first_line) <= 90
+    return _is_disease_title(first_line)
 
 
 def _strip_synthetic_header(text: str) -> str:
@@ -506,6 +604,33 @@ class ArtifactHybridRetriever:
     )
 
     @staticmethod
+    def _fold_ascii(text: str) -> str:
+        raw = (text or "").replace("đ", "d").replace("Đ", "d")
+        decomposed = unicodedata.normalize("NFD", raw)
+        stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+        return re.sub(r"\s+", " ", stripped.lower()).strip()
+
+    @classmethod
+    def _infer_aspect(cls, query: str, explicit_aspect: Optional[str] = None) -> str:
+        valid = {"modern_medicine", "acupuncture", "modification", "contraindication", "formula", "theory", "general"}
+        if explicit_aspect:
+            asp = str(explicit_aspect).strip().lower()
+            if asp in valid and asp != "general":
+                return asp
+        qf = cls._fold_ascii(query)
+        if any(k in qf for k in ("y hoc hien dai", "yhhd", "tay y", "digitalis", "corticoid", "hypothiazit", "cacbonat", "khang sinh")):
+            return "modern_medicine"
+        if any(k in qf for k in ("cham cuu", "cham huyet", "ve kim", "tien kim", "huyet o mat", "cham cac huyet")):
+            return "acupuncture"
+        if any(k in qf for k in ("chong chi dinh", "khong nen dung", "co duoc dung", "cam dung", "khong dung", "dung khong")):
+            return "contraindication"
+        if any(k in qf for k in ("gia giam", "gia them", "them vi")):
+            return "modification"
+        if any(cls._fold_ascii(term) in qf for term in cls.DOSAGE_QUERY_TERMS):
+            return "formula"
+        return explicit_aspect or "general"
+
+    @staticmethod
     def _matches_book_filter(source: str, book_filter: Optional[str]) -> bool:
         if not book_filter:
             return True
@@ -526,14 +651,72 @@ class ArtifactHybridRetriever:
         self.rrf_candidate_k = int(cfg.get("rrf_candidate_k", RRF_CANDIDATE_K))
         self.rrf_constant = int(cfg.get("rrf_constant", store.rrf_constant))
         self._dim_mismatch_warned = False
+        all_docs = store.documents + store.user_documents
         self._doc_sources: List[str] = [
             str((getattr(d, "metadata", {}) or {}).get("source") or "")
-            for d in (store.documents + store.user_documents)
+            for d in all_docs
         ]
         self._has_dosage: List[bool] = [
             bool(self.DOSAGE_UNIT_RE.search(d.page_content or ""))
-            for d in (store.documents + store.user_documents)
+            for d in all_docs
         ]
+        self._section_folded: List[str] = []
+        self._parent_tokens: List[set] = []
+        self._parent_lower: List[str] = []
+        self._is_modern_med: List[bool] = []
+        self._is_acupuncture: List[bool] = []
+        self._is_overview: List[bool] = []
+        self._has_contraindication: List[bool] = []
+        self._has_modification: List[bool] = []
+        for idx_d, d in enumerate(all_docs):
+            meta = getattr(d, "metadata", {}) or {}
+            parent_raw = str(meta.get("parent_heading") or "")
+            parent_low = _normalize_text(parent_raw, form=store.text_normalization, lowercase=True)
+            self._parent_lower.append(parent_low)
+            self._parent_tokens.append(set(store._tokenize(parent_raw)) if parent_raw else set())
+            sec_f = self._fold_ascii(
+                f"{parent_raw} {meta.get('section', '')} {meta.get('title', '')}"
+            )
+            txt_f = self._fold_ascii(d.page_content or "")
+            head_f = txt_f[:220]
+            self._section_folded.append(sec_f)
+            is_mm = (
+                "y hoc hien dai" in sec_f
+                or "yhhd" in sec_f
+                or "y hoc hien dai" in head_f
+                or "dieu tri tay y" in sec_f
+            )
+            self._is_modern_med.append(is_mm)
+            is_acu = (
+                "cham cuu" in sec_f
+                or "cham cuu" in txt_f
+                or "thuy cham" in txt_f
+                or "nhi cham" in txt_f
+                or ("huyet" in txt_f and any(k in txt_f for k in ("kim", "cham ", "cuu ", "dac khi")))
+            )
+            self._is_acupuncture.append(is_acu)
+            is_ov = (
+                any(k in sec_f for k in ("dai cuong", "nguyen nhan", "benh nguyen", "co che", "pham vi", "dac diem sinh ly"))
+                and not any(k in sec_f for k in ("dieu tri", "chung tri", "bai thuoc", "cham cuu", "chong chi dinh", "phap "))
+                and not is_mm
+            )
+            self._is_overview.append(is_ov)
+            has_contra = any(
+                k in txt_f
+                for k in (
+                    "khong nen", "khong dung", "chong chi dinh", "cam dung",
+                    "khong duoc dung", "khong cho", "it dung", "luu y", "chu y",
+                    "than trong", "tranh ",
+                )
+            )
+            self._has_contraindication.append(has_contra)
+            has_mod = (
+                "gia giam" in txt_f
+                or "gia them" in txt_f
+                or ("gia " in txt_f and self._has_dosage[idx_d])
+                or ("them " in txt_f and "neu " in txt_f)
+            )
+            self._has_modification.append(has_mod)
         self._is_substantive: List[bool] = [
             (getattr(d, "metadata", {}) or {}).get("kind") != "heading"
             and len((d.page_content or "").strip()) >= 30
@@ -598,12 +781,16 @@ class ArtifactHybridRetriever:
             if not self._is_substantive[idx]:
                 continue
             s = 0.0
+            matched_count = 0
             for phrase, weight in unique_phrases:
                 if phrase in text:
+                    matched_count += 1
                     s += weight
                     if f"{phrase} là" in text[:450] or phrase in text[:120]:
                         s += weight * 0.6
             if s > 0.0:
+                if matched_count >= 2:
+                    s *= 1.0 + 0.15 * min(matched_count - 1, 4)
                 scores[idx] = s
         return scores
 
@@ -704,6 +891,8 @@ class ArtifactHybridRetriever:
         self,
         question: str,
         book_filter: Optional[str] = None,
+        hint_book: Optional[str] = None,
+        aspect: Optional[str] = None,
         audience: Optional[str] = None,
         k: Optional[int] = None,
     ) -> List[Document]:
@@ -729,6 +918,29 @@ class ArtifactHybridRetriever:
 
         bm25_base, bm25_user = self._score_bm25(query)
         bm25_all = np.concatenate([bm25_base, bm25_user]) if n_user > 0 else bm25_base.copy()
+        # Runtime BM25 credit for enriched parent disease headings (restores missing disease
+        # title lexical match on orphan sub-chunks without needing to rebuild offline sparse_bm25.npz).
+        q_focused = [
+            tok for tok in self._content_tokens(query)
+            if tok not in self.DOMAIN_BOILERPLATE and len(tok) >= 2
+        ]
+        q_focused_set = set(q_focused)
+        if q_focused_set:
+            q_norm_full = _normalize_text(query, form=self.store.text_normalization, lowercase=True)
+            for idx_p, p_toks in enumerate(self._parent_tokens):
+                if not p_toks or not self._is_substantive[idx_p]:
+                    continue
+                overlap = q_focused_set & p_toks
+                if not overlap:
+                    continue
+                p_low = self._parent_lower[idx_p].split("(")[0].strip()
+                exact_chapter = bool(p_low and len(p_low) >= 3 and p_low in q_norm_full)
+                if exact_chapter:
+                    bonus = sum(self._token_idf(t) for t in overlap) * 2.2
+                    bm25_all[idx_p] += bonus
+                elif len(overlap) >= 2:
+                    bonus = sum(self._token_idf(t) for t in overlap) * 0.85
+                    bm25_all[idx_p] += bonus
         if allowed_mask is not None:
             bm25_all = np.where(allowed_mask, bm25_all, 0.0)
 
@@ -768,12 +980,43 @@ class ArtifactHybridRetriever:
         q_lower = _normalize_text(query, lowercase=True)
         wants_dosage = any(term in q_lower for term in self.DOSAGE_QUERY_TERMS)
         is_pediatric = (audience or "").strip().lower() == "pediatric"
+        effective_aspect = self._infer_aspect(query, explicit_aspect=aspect)
 
         for idx in list(rrf_scores.keys()):
-            if wants_dosage and self._has_dosage[idx]:
-                rrf_scores[idx] += 0.008
-            if is_pediatric and not book_filter and self._matches_book_filter(self._doc_sources[idx], "nhi_khoa"):
-                rrf_scores[idx] += 0.005
+            # Soft book boost when Planner guessed a likely textbook without hard-filtering others.
+            if hint_book and not book_filter and self._matches_book_filter(self._doc_sources[idx], hint_book):
+                rrf_scores[idx] = rrf_scores[idx] * 1.22 + 0.004
+            elif is_pediatric and not book_filter and self._matches_book_filter(self._doc_sources[idx], "nhi_khoa"):
+                rrf_scores[idx] += 0.006
+
+            # Section-Intent / Aspect scoring so ĐẠI CƯƠNG or wrong modality doesn't steal top slots.
+            if effective_aspect == "modern_medicine":
+                if self._is_modern_med[idx]:
+                    rrf_scores[idx] += 0.016
+                elif "y hoc co truyen" in self._section_folded[idx] and not self._is_modern_med[idx]:
+                    rrf_scores[idx] -= 0.006
+            elif effective_aspect == "acupuncture":
+                if self._is_acupuncture[idx]:
+                    rrf_scores[idx] += 0.015
+                elif self._is_overview[idx]:
+                    rrf_scores[idx] -= 0.006
+            elif effective_aspect == "contraindication":
+                if self._has_contraindication[idx]:
+                    rrf_scores[idx] += 0.010
+                elif self._is_overview[idx]:
+                    rrf_scores[idx] -= 0.005
+            elif effective_aspect == "modification":
+                if self._has_dosage[idx]:
+                    rrf_scores[idx] += 0.008
+                if self._has_modification[idx]:
+                    rrf_scores[idx] += 0.008
+                if self._is_overview[idx] and not self._has_dosage[idx]:
+                    rrf_scores[idx] -= 0.005
+            elif effective_aspect == "formula" or wants_dosage:
+                if self._has_dosage[idx]:
+                    rrf_scores[idx] += 0.008
+                if self._is_overview[idx] and not self._has_dosage[idx]:
+                    rrf_scores[idx] -= 0.004
 
         ranked_indices = [
             idx
@@ -794,6 +1037,7 @@ class ArtifactHybridRetriever:
             base_doc = self._get_doc(idx)
             metadata = dict(getattr(base_doc, "metadata", {}) or {})
             metadata["bm25_score"] = round(float(bm25_all[idx]), 4)
+            metadata["phrase_score"] = round(float(phrase_all[idx]), 4)
             metadata["dense_score"] = (
                 round(float(dense_all[idx]), 4) if dense_all is not None else None
             )
