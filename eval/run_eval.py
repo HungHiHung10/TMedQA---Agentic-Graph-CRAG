@@ -35,7 +35,7 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
 from modules.memory.store import MemoryStore
-from modules.models import load_judge
+from modules.models import get_last_used_provider, load_judge
 from modules.rag.service import build_workflow
 from modules.ui.formatting import (
     finalize_answer,
@@ -290,6 +290,8 @@ def invoke_direct(
             "sub_query_plans": result.get("sub_query_plans"),
             "web_search_needed": result.get("web_search_needed"),
             "reranker_used": result.get("reranker_used"),
+            "planner_provider": get_last_used_provider("planner"),
+            "generation_provider": get_last_used_provider("generation"),
         },
     }
 
@@ -429,6 +431,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["direct", "api"], default="direct")
     parser.add_argument("--api-url", type=str, default="http://127.0.0.1:7860")
     parser.add_argument("--no-judge", action="store_true", help="Skip Tier 2 LLM-as-a-Judge (Tier 1 rules only)")
+    parser.add_argument("--delay", type=float, default=1.0, help="Seconds to pause between medical turns to avoid burst 429s")
     args = parser.parse_args()
 
     dataset_path = Path(args.dataset)
@@ -485,6 +488,7 @@ def main() -> None:
                             }
                         )
                         judge_res = parse_judge_json(raw_judge)
+                        judge_res["provider"] = get_last_used_provider("judge")
                     except Exception as exc:
                         judge_res = {"context_recall": 0, "faithfulness": 0, "correctness": 0, "reason": f"error: {exc}"}
 
@@ -513,6 +517,8 @@ def main() -> None:
                         "judge": judge_res,
                     }
                 )
+                if args.delay > 0 and not res["is_chitchat"]:
+                    time.sleep(args.delay)
 
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     summary = summarize_results(records)
