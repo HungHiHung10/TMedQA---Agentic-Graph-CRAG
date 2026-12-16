@@ -165,6 +165,8 @@ TMed-QA/
     ├── models.py              # Embeddings & multi-provider LLM loader (Groq, Gemini)
     ├── memory/
     │   └── store.py           # 2-tier Conversational Memory (Redis hot cache + SQLite durable store)
+    ├── observability/
+    │   └── tracing.py         # Opt-in LangFuse & LangSmith tracing callbacks + trace flushing
     ├── ingestion/
     │   ├── loaders.py         # PDF, Word (.docx) & plain-text loaders
     │   ├── pdf_ocr.py         # Hybrid PyMuPDF + OpenRouter Vision / Gemini OCR with SHA-256 cache
@@ -345,6 +347,25 @@ python eval/evaluate.py --tag v3 --compare v2 --export-xlsx
 # Fast Tier-1 deterministic check only (no Judge API calls)
 python eval/evaluate.py --tag quick --only T01,T02,T06 --no-judge
 ```
+
+---
+
+## Observability & Tracing (LangFuse / LangSmith)
+
+TMed-QA supports **opt-in end-to-end LangGraph tracing** (`modules/observability/tracing.py`) with zero overhead when unconfigured. Check active tracing status via `GET /api/system/info` (`tracing_backend`).
+
+- **Option A — LangFuse (Open-Source, Cloud Free or Self-Hosted Docker):**
+  ```env
+  LANGFUSE_PUBLIC_KEY=pk-lf-...
+  LANGFUSE_SECRET_KEY=sk-lf-...
+  LANGFUSE_HOST=https://cloud.langfuse.com   # or http://localhost:3000 for self-hosted
+  ```
+- **Option B — LangSmith (Native LangGraph Tracing):**
+  ```env
+  LANGSMITH_TRACING=true
+  LANGSMITH_API_KEY=lsv2_...
+  LANGSMITH_PROJECT=TMed-QA
+  ```
 
 ---
 

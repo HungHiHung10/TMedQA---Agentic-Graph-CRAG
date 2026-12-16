@@ -38,6 +38,7 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from modules.memory.store import MemoryStore
 from modules.models import get_last_used_provider, load_judge
+from modules.observability.tracing import build_trace_config, flush_traces
 from modules.rag.service import build_workflow
 from modules.ui.formatting import (
     finalize_answer,
@@ -228,8 +229,17 @@ def invoke_direct(
     memory: MemoryStore,
     session_id: str,
     query: str,
+    trace_name: str = "tmed_qa_eval",
+    tags: Optional[List[str]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     ctx = memory.get_context(session_id)
+    trace_config = build_trace_config(
+        session_id=session_id,
+        trace_name=trace_name,
+        tags=tags or ["tmed-qa", "eval"],
+        metadata=metadata,
+    )
     started = time.perf_counter()
     result = graph.invoke(
         {
@@ -240,7 +250,8 @@ def invoke_direct(
             "documents": [],
             "generation": "",
             "reranker_used": False,
-        }
+        },
+        config=trace_config,
     )
     elapsed = time.perf_counter() - started
 
@@ -530,7 +541,15 @@ def main() -> None:
                 print(f"\n[EVAL {turn_counter}/{total_turns}] Running {turn_key} ...")
 
                 if args.mode == "direct":
-                    res = invoke_direct(graph, memory, session_id, query)
+                    res = invoke_direct(
+                        graph,
+                        memory,
+                        session_id,
+                        query,
+                        trace_name=f"eval:{args.tag}:{turn_key}",
+                        tags=["tmed-qa", "eval", args.tag, category],
+                        metadata={"case_id": case_id, "turn": turn_no, "tag": args.tag},
+                    )
                 else:
                     res = invoke_api(args.api_url, session_id, query)
 
@@ -627,6 +646,8 @@ def main() -> None:
             print_comparison(base_run, run_payload)
         else:
             print(f"[WARNING] Comparison baseline not found: {base_path}")
+
+    flush_traces()
 
 
 if __name__ == "__main__":

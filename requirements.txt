@@ -31,3 +31,6 @@ openpyxl
 tqdm
 pydantic
 redis
+
+# --- Observability & Tracing (Optional, opt-in via .env) ---
+langfuse

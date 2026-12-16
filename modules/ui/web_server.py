@@ -26,6 +26,7 @@ from modules.ingestion.sources import (
     uploaded_names,
 )
 from modules.memory.store import get_memory_store
+from modules.observability.tracing import get_tracing_status
 from modules.rag.service import (
     answer_question as run_question,
     clear_retriever,
@@ -103,6 +104,7 @@ async def get_system_info():
         "embedding_run_id": store_info["embedding_run_id"],
         "chunk_count": store_info["chunk_count"],
         "memory_backend": get_memory_store().backend_summary,
+        "tracing_backend": get_tracing_status()["summary"],
         "status": "online",
     }
 

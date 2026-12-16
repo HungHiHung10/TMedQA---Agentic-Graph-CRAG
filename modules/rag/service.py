@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from modules.memory.store import get_memory_store
 from modules.models import load_embeddings, load_llm, load_planner_llm
+from modules.observability.tracing import build_trace_config
 from modules.rag.chains import build_contextualizer, build_generator, build_planner, build_rewriter
 from modules.rag.graph import CRAGWorkflow
 from modules.retrieval.artifact_store import ArtifactHybridStore, find_latest_embedding_run
@@ -128,6 +129,11 @@ def answer_question(
         chat_history = list(history)[-8:]
 
     graph = build_workflow()
+    trace_config = build_trace_config(
+        session_id=session_id,
+        trace_name="tmed_qa_chat",
+        tags=["tmed-qa", "web-chat"],
+    )
     result = graph.invoke(
         {
             "question": question,
@@ -137,7 +143,8 @@ def answer_question(
             "documents": [],
             "generation": "",
             "reranker_used": False,
-        }
+        },
+        config=trace_config,
     )
     return result, time.perf_counter() - started
 
