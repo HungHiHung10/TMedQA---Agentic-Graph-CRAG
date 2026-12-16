@@ -27,6 +27,7 @@ const state = {
     sourcesList: [],
     uploadedNames: [],
     stagedFiles: [],
+    uploadingFiles: [],
     isWaiting: false,
     theme: localStorage.getItem('tmed_theme') || 'light',
 };
@@ -610,19 +611,29 @@ function renderStagedFiles() {
 }
 
 function initSourcesHandlers() {
-    DOM.btnUploadSubmit.addEventListener('click', handleUploadFiles);
-    DOM.btnRefreshSources.addEventListener('click', () => {
-        loadSources();
-        showToast('Đã làm mới danh mục nguồn tri thức', 'info');
-    });
-    DOM.btnDeleteSource.addEventListener('click', handleDeleteSource);
-    DOM.btnRebuildFull.addEventListener('click', handleRebuildStore);
+    if (DOM.btnUploadSubmit) {
+        DOM.btnUploadSubmit.addEventListener('click', handleUploadFiles);
+    }
+    if (DOM.btnRefreshSources) {
+        DOM.btnRefreshSources.addEventListener('click', () => {
+            loadSources();
+            showToast('Đã làm mới danh mục nguồn tri thức', 'info');
+        });
+    }
+    if (DOM.btnDeleteSource) {
+        DOM.btnDeleteSource.addEventListener('click', () => handleDeleteSource());
+    }
+    if (DOM.btnRebuildFull) {
+        DOM.btnRebuildFull.addEventListener('click', handleRebuildStore);
+    }
 
     // Search filter in inventory table
-    DOM.sourceSearchInput.addEventListener('input', (e) => {
-        const query = e.target.value.toLowerCase().trim();
-        filterSourcesTable(query);
-    });
+    if (DOM.sourceSearchInput) {
+        DOM.sourceSearchInput.addEventListener('input', (e) => {
+            const query = e.target.value.toLowerCase().trim();
+            filterSourcesTable(query);
+        });
+    }
 }
 
 async function loadSources() {
@@ -639,27 +650,40 @@ async function loadSources() {
         // Render Inventory Table
         renderSourcesTable(state.sourcesList);
 
-        // Render Delete Dropdown
-        renderDeleteDropdown(state.uploadedNames);
-
     } catch (error) {
         console.error('Error loading sources:', error);
-        DOM.sourcesTableBody.innerHTML = `<tr><td colspan="5" class="table-loading">Lỗi kết nối máy chủ: ${error.message}</td></tr>`;
+        DOM.sourcesTableBody.innerHTML = `<tr><td colspan="6" class="table-loading">Lỗi kết nối máy chủ: ${error.message}</td></tr>`;
     }
 }
 
 function renderSourcesTable(sources) {
-    if (!sources || sources.length === 0) {
-        DOM.sourcesTableBody.innerHTML = `<tr><td colspan="5" class="table-loading">Chưa có nguồn dữ liệu nào được ghi nhận.</td></tr>`;
+    const activeSources = sources || [];
+    const pendingUploads = state.uploadingFiles || [];
+
+    if (activeSources.length === 0 && pendingUploads.length === 0) {
+        DOM.sourcesTableBody.innerHTML = `<tr><td colspan="6" class="table-loading">Chưa có nguồn dữ liệu nào được ghi nhận.</td></tr>`;
         return;
     }
 
     DOM.sourcesTableBody.innerHTML = '';
-    sources.forEach((item, idx) => {
+
+    activeSources.forEach((item, idx) => {
         const tr = document.createElement('tr');
         const statusBadge = item.status === 'Available'
             ? `<span class="status-badge-active">Hoạt động</span>`
             : `<span class="status-badge-missing">${escapeHtml(item.status)}</span>`;
+
+        const isUploaded = item.kind === 'Uploaded';
+        const actionHtml = isUploaded
+            ? `<button class="btn-row-delete" title="Xóa tài liệu ${escapeHtml(item.name)}" aria-label="Xóa ${escapeHtml(item.name)}">
+                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                       <polyline points="3 6 5 6 21 6"></polyline>
+                       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                       <line x1="10" y1="11" x2="10" y2="17"></line>
+                       <line x1="14" y1="11" x2="14" y2="17"></line>
+                   </svg>
+               </button>`
+            : `<span class="action-muted">&mdash;</span>`;
 
         tr.innerHTML = `
             <td><strong>${idx + 1}</strong></td>
@@ -667,6 +691,28 @@ function renderSourcesTable(sources) {
             <td><strong>${escapeHtml(item.name)}</strong></td>
             <td>${statusBadge}</td>
             <td><code style="font-size: 11.5px;">${escapeHtml(item.path)}</code></td>
+            <td class="action-cell">${actionHtml}</td>
+        `;
+
+        if (isUploaded) {
+            const delBtn = tr.querySelector('.btn-row-delete');
+            delBtn.addEventListener('click', () => handleDeleteSource(item.name, delBtn));
+        }
+
+        DOM.sourcesTableBody.appendChild(tr);
+    });
+
+    // Render in-progress uploads with circular progress indicator
+    pendingUploads.forEach((filename, offset) => {
+        const tr = document.createElement('tr');
+        tr.className = 'uploading-row';
+        tr.innerHTML = `
+            <td><strong>${activeSources.length + offset + 1}</strong></td>
+            <td><span class="badge-source-type">Uploaded</span></td>
+            <td><strong>${escapeHtml(filename)}</strong></td>
+            <td><span class="status-badge-uploading"><span class="circular-spinner" aria-hidden="true"></span><span>Đang nạp...</span></span></td>
+            <td><code style="font-size: 11.5px;">Đang xử lý &amp; tích hợp vào kho tri thức...</code></td>
+            <td class="action-cell"><span class="circular-spinner" aria-label="Đang xử lý"></span></td>
         `;
         DOM.sourcesTableBody.appendChild(tr);
     });
@@ -680,26 +726,19 @@ function filterSourcesTable(query) {
     });
 }
 
-function renderDeleteDropdown(uploadedNames) {
-    DOM.deleteSelect.innerHTML = `<option value="">-- Chọn tệp muốn xóa --</option>`;
-    if (uploadedNames && uploadedNames.length > 0) {
-        uploadedNames.forEach(name => {
-            const opt = document.createElement('option');
-            opt.value = name;
-            opt.textContent = name;
-            DOM.deleteSelect.appendChild(opt);
-        });
-    }
-}
-
 async function handleUploadFiles() {
     if (state.stagedFiles.length === 0) return;
 
+    const filesToUpload = [...state.stagedFiles];
     DOM.btnUploadSubmit.disabled = true;
     DOM.uploadStatusMsg.textContent = 'Đang tải lên và xử lý phân đoạn văn bản...';
 
+    // Show circular progress rows immediately in the active sources table
+    state.uploadingFiles = filesToUpload.map(f => f.name);
+    renderSourcesTable(state.sourcesList);
+
     const formData = new FormData();
-    state.stagedFiles.forEach(file => {
+    filesToUpload.forEach(file => {
         formData.append('files', file);
     });
 
@@ -716,25 +755,28 @@ async function handleUploadFiles() {
 
         const data = await response.json();
         state.stagedFiles = [];
+        state.uploadingFiles = [];
         renderStagedFiles();
         DOM.fileInput.value = '';
 
         DOM.uploadStatusMsg.textContent = data.message || 'Tải lên hoàn tất!';
         showToast(data.message || 'Đã nạp tài liệu thành công!', 'success');
 
-        loadSources();
+        await loadSources();
 
     } catch (error) {
         console.error('Upload error:', error);
+        state.uploadingFiles = [];
+        renderSourcesTable(state.sourcesList);
         DOM.uploadStatusMsg.textContent = `Lỗi: ${error.message}`;
         showToast(`Lỗi tải lên: ${error.message}`, 'error');
     } finally {
-        DOM.btnUploadSubmit.disabled = false;
+        DOM.btnUploadSubmit.disabled = state.stagedFiles.length === 0;
     }
 }
 
-async function handleDeleteSource() {
-    const filename = DOM.deleteSelect.value;
+async function handleDeleteSource(targetFilename = null, triggerBtn = null) {
+    const filename = targetFilename || (DOM.deleteSelect ? DOM.deleteSelect.value : '');
     if (!filename) {
         showToast('Vui lòng chọn một tệp tải lên để xóa', 'error');
         return;
@@ -742,6 +784,11 @@ async function handleDeleteSource() {
 
     if (!confirm(`Bạn có chắc muốn xóa tệp "${filename}" khỏi kho dữ liệu?`)) {
         return;
+    }
+
+    if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerHTML = `<span class="circular-spinner" aria-hidden="true"></span>`;
     }
 
     try {
@@ -755,23 +802,24 @@ async function handleDeleteSource() {
         const data = await response.json();
 
         showToast(data.status || 'Đã xóa tệp thành công', 'success');
-        loadSources();
+        await loadSources();
 
     } catch (error) {
         console.error('Delete error:', error);
         showToast(`Lỗi khi xóa: ${error.message}`, 'error');
+        await loadSources();
     }
 }
 
 async function handleRebuildStore() {
     if (state.isWaiting) return;
 
-    const confirmRebuild = confirm('Tái lập Vector DB sẽ băm lại toàn bộ kho tài liệu và xây dựng lại cơ sở dữ liệu ChromaDB. Bạn có muốn tiếp tục?');
+    const confirmRebuild = confirm('Tái lập lại chỉ mục kho tri thức với các tài liệu hiện có?');
     if (!confirmRebuild) return;
 
     DOM.statusText.textContent = 'Đang tái lập Vector Store...';
-    DOM.rebuildStatusMsg.textContent = 'Đang xử lý tạo embedding và nạp vào ChromaDB...';
-    showToast('Bắt đầu tái lập Vector Store...', 'info');
+    if (DOM.rebuildStatusMsg) DOM.rebuildStatusMsg.textContent = 'Đang nạp lại kho tri thức...';
+    showToast('Bắt đầu tái lập kho tri thức...', 'info');
 
     try {
         const response = await fetch(`${API_BASE}/api/sources/rebuild`, {
@@ -781,14 +829,14 @@ async function handleRebuildStore() {
         if (!response.ok) throw new Error('Tái lập thất bại');
         const data = await response.json();
 
-        DOM.rebuildStatusMsg.textContent = data.message || 'Tái lập thành công!';
+        if (DOM.rebuildStatusMsg) DOM.rebuildStatusMsg.textContent = data.message || 'Tái lập thành công!';
         DOM.statusText.textContent = 'Active';
         showToast(data.message || 'Tái lập hoàn tất!', 'success');
         loadSources();
 
     } catch (error) {
         console.error('Rebuild error:', error);
-        DOM.rebuildStatusMsg.textContent = `Lỗi: ${error.message}`;
+        if (DOM.rebuildStatusMsg) DOM.rebuildStatusMsg.textContent = `Lỗi: ${error.message}`;
         DOM.statusText.textContent = 'Lỗi hệ thống';
         showToast(`Lỗi tái lập: ${error.message}`, 'error');
     }
