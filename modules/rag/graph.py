@@ -114,6 +114,17 @@ class CRAGWorkflow:
         return len(tokens & vn_ascii_markers) >= 2
 
     @classmethod
+    def _is_local_corpus_only(cls, question: str) -> bool:
+        """Detect queries that explicitly restrict lookup to the loaded textbook/knowledge base
+        (e.g. 'trong kho tài liệu của bạn', 'trong tài liệu', 'sách ghi liều thế nào')."""
+        norm = cls._normalize(question)
+        markers = (
+            "kho tai lieu", "tai lieu cua ban", "trong tai lieu", "tai lieu da nap",
+            "trong sach", "sach ghi", "giao trinh", "du lieu cua ban",
+        )
+        return any(m in norm for m in markers)
+
+    @classmethod
     def _explicitly_mentioned_books(cls, question: str) -> set:
         norm = cls._normalize(question)
         mentioned = set()
@@ -204,7 +215,7 @@ class CRAGWorkflow:
                                 hint_norm = None
 
                             # Hard book_filter when:
-                            # 1) user explicitly named that textbook in the query, OR
+                            # 1) user explicitly named that textbook in the query (even if Planner left explicit_book null), OR
                             # 2) pediatric patient query (audience=='pediatric') targeting 'nhi_khoa'
                             #    with no adult/other textbook explicitly requested (pediatric safety!).
                             # Otherwise demote Planner guesses to soft hint_book to prevent false zeroing.
@@ -213,8 +224,14 @@ class CRAGWorkflow:
                                 and not (mentioned_books - {"nhi_khoa"})
                                 and (exp_norm == "nhi_khoa" or hint_norm == "nhi_khoa")
                             )
+                            single_explicit_book = (
+                                next(iter(mentioned_books)) if len(mentioned_books) == 1 else None
+                            )
                             if exp_norm and exp_norm in mentioned_books:
                                 hard_bf = exp_norm
+                                soft_hb = None
+                            elif single_explicit_book and (exp_norm is None or exp_norm == single_explicit_book):
+                                hard_bf = single_explicit_book
                                 soft_hb = None
                             elif pediatric_nhi_lock:
                                 hard_bf = "nhi_khoa"
@@ -583,13 +600,22 @@ class CRAGWorkflow:
                     )
                 )
             )
-            if reranker_any and best_overall < self.rerank_threshold and not strong_local and self.enable_web_search:
-                return {
-                    "documents": [],
-                    "question": question,
-                    "web_search_needed": "Yes",
-                    "reranker_used": True,
-                }
+            if reranker_any and best_overall < self.rerank_threshold and not strong_local:
+                if self._is_local_corpus_only(question):
+                    print("[INFO] Local-corpus-only query below threshold; skipping web search and abstaining cleanly.")
+                    return {
+                        "documents": [],
+                        "question": question,
+                        "web_search_needed": "No",
+                        "reranker_used": True,
+                    }
+                if self.enable_web_search:
+                    return {
+                        "documents": [],
+                        "question": question,
+                        "web_search_needed": "Yes",
+                        "reranker_used": True,
+                    }
             return {
                 "documents": self._expand_neighbors(selected),
                 "question": question,
@@ -637,7 +663,10 @@ class CRAGWorkflow:
             print(
                 f"[INFO] Top rerank score ({top_score:.3f}) < threshold ({self.rerank_threshold:.3f})."
             )
-            if self.enable_web_search:
+            if self._is_local_corpus_only(question):
+                print("[INFO] Local-corpus-only query below threshold; skipping web search and abstaining cleanly.")
+                web_search = "No"
+            elif self.enable_web_search:
                 web_search = "Yes"
             else:
                 print("[INFO] Web search disabled; keeping top reranked local candidates as fallback.")
@@ -789,6 +818,12 @@ class CRAGWorkflow:
 
     def generate_answer(self, state):
         print("[PROCESS] GENERATE")
+        docs = state.get("documents") or []
+        if not docs:
+            return {
+                "generation": "Tài liệu hiện tại không chứa đủ thông tin chính xác để trả lời câu hỏi này.",
+                "documents": [],
+            }
         history_text = format_chat_history(
             state.get("chat_history") or [],
             summary=state.get("conversation_summary") or "",
@@ -798,7 +833,7 @@ class CRAGWorkflow:
                 raise RuntimeError("LLM unavailable in this request")
             gen = self.generator.invoke(
                 {
-                    "context": state["documents"],
+                    "context": docs,
                     "question": state["question"],
                     "chat_history": history_text or "(Không có)",
                     "audience": state.get("audience") or "general",
@@ -807,8 +842,8 @@ class CRAGWorkflow:
         except Exception as exc:
             print(f"[WARNING] Generation failed, returning retrieval fallback: {exc}")
             self.llm_failed = True
-            gen = self._fallback_answer(state["question"], state["documents"])
-        return {"generation": gen, "documents": state["documents"]}
+            gen = self._fallback_answer(state["question"], docs)
+        return {"generation": gen, "documents": docs}
 
     def route(self, state):
         if state["web_search_needed"] == "Yes":

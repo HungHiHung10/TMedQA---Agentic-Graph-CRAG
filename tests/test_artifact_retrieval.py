@@ -84,6 +84,23 @@ class TestArtifactRetrieval(unittest.TestCase):
         self.assertIn("Trúng thử", expanded[0].page_content)
         self.assertNotIn("Trúng phong là chứng bệnh", expanded[0].page_content)
 
+    def test_v5_formula_gia_giam_never_overwrites_disease_and_continuation_gets_header(self):
+        run_dir = find_latest_embedding_run()
+        self.assertIsNotNone(run_dir)
+        store = ArtifactHybridStore.from_run_dir(
+            run_dir=run_dir,
+            embedding_model=HashingEmbeddingBackend(dimensions=384),
+        )
+        # Bug 1: "BÁT VỊ HOÀN GIA GIẢM (KIM QUỸ YẾU LƯỢC)" must NOT overwrite "ĐÁI DẦM"
+        self.assertEqual(store.documents[2309].metadata.get("parent_heading"), "ĐÁI DẦM")
+        self.assertIn("đái dầm", store.documents[2309].page_content.lower())
+        self.assertEqual(store.documents[2312].metadata.get("parent_heading"), "ĐÁI DẦM")
+        self.assertTrue(store.documents[2312].page_content.startswith("[ĐÁI DẦM"))
+
+        # Bug 2: Continuation chunk 1951 under "VIÊM AMIDAN > 1.1. Thể nhẹ" must get [VIÊM AMIDAN - ...]
+        self.assertEqual(store.documents[1951].metadata.get("parent_heading"), "VIÊM AMIDAN")
+        self.assertTrue(store.documents[1951].page_content.startswith("[VIÊM AMIDAN"))
+
 
 if __name__ == "__main__":
     unittest.main()

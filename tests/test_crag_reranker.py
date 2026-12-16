@@ -314,6 +314,70 @@ class TestCRAGRerankerWorkflow(unittest.TestCase):
         self.assertEqual(grouped[0][0][0].metadata["chunk_id"], "2")
         self.assertEqual(grouped[1][0][0].metadata["chunk_id"], "3")
 
+    def test_v5_local_corpus_only_skips_web_search_and_abstains_directly(self):
+        retriever = DummyRetriever(self.candidates)
+        rewriter = DummyChain("should not rewrite")
+        generator = DummyChain("should not generate")
+
+        def fake_zero_rerank(q, docs):
+            return [(d, 0.0, -8.0) for d in docs]
+
+        with patch.dict(os.environ, {"ENABLE_WEB_SEARCH": "true"}):
+            workflow = CRAGWorkflow(
+                retriever=retriever,
+                rewriter_chain=rewriter,
+                generator_chain=generator,
+                top_k=2,
+                rerank_threshold=0.25,
+            ).compile()
+
+            with patch("modules.rag.graph.rerank_documents", side_effect=fake_zero_rerank), \
+                 patch("modules.rag.graph.DDGS") as mock_ddgs:
+                result = workflow.invoke({
+                    "question": "Thuốc xịt cắt cơn Symbicort trong kho tài liệu của bạn ghi liều thế nào?",
+                    "documents": [],
+                    "generation": "",
+                })
+
+        self.assertEqual(result["web_search_needed"], "No")
+        self.assertEqual(result["documents"], [])
+        self.assertEqual(len(rewriter.calls), 0)
+        self.assertEqual(len(generator.calls), 0)
+        mock_ddgs.assert_not_called()
+        self.assertIn("không chứa đủ thông tin", result["generation"])
+
+    def test_v5_single_explicit_book_enforced_even_if_planner_omits_explicit_book(self):
+        class CaptureRetriever:
+            def __init__(self):
+                self.calls = []
+
+            def invoke(self, question, book_filter=None, hint_book=None, aspect=None, audience=None, k=None):
+                self.calls.append((question, book_filter, hint_book))
+                return [Document(page_content="Nội dung Nội khoa", metadata={"source": "noi-khoa.docx", "chunk_id": "nk"})]
+
+        retriever = CaptureRetriever()
+        planner = DummyChain(
+            '{"intent": "medical", "audience": "general", "sub_queries": ['
+            '{"query": "Tâm Tiểu trường biểu lý", "aspect": "theory", "explicit_book": null, "hint_book": "noi_khoa"}]}'
+        )
+        workflow = CRAGWorkflow(
+            retriever=retriever,
+            rewriter_chain=DummyChain("rw"),
+            generator_chain=DummyChain("OK [1]"),
+            planner_chain=planner,
+            top_k=4,
+        ).compile()
+
+        with patch("modules.rag.graph.rerank_documents", side_effect=lambda q, ds: [(d, 0.9, 0.9) for d in ds]):
+            workflow.invoke({
+                "question": "Theo lý luận Tạng tượng trong Nội khoa YHCT, mối quan hệ Tâm Tiểu trường ra sao?",
+                "documents": [],
+                "generation": "",
+            })
+
+        self.assertEqual(retriever.calls[0][1], "noi_khoa")
+        self.assertIsNone(retriever.calls[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

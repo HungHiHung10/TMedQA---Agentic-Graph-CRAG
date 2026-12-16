@@ -124,7 +124,7 @@ _FORMULA_HEADING_PREFIXES = (
     "bài ", "phương ", "bột ", "hoàn ", "thang ", "tán ", "cao ", "viên ", "thuốc ",
 )
 _FORMULA_HEADING_SUFFIXES = (
-    " thang", " tán", " hoàn", " ẩm", " bột", " cao", " phương", " thang gia giảm",
+    " thang", " tán", " hoàn", " ẩm", " bột", " cao", " phương", " đơn", " trà", " tửu", " cháo",
 )
 _BROAD_CATEGORY_HEADINGS = {
     "bệnh về mắt", "bệnh ngoài da", "bệnh tai", "bệnh mũi", "bệnh họng",
@@ -157,9 +157,12 @@ def _is_formula_heading(segment: str) -> bool:
     seg = (segment or "").strip()
     if not seg:
         return False
-    # Strip trailing source citation like "(TỲ VỊ LUẬN)" or "(THƯƠNG HÀN LUẬN)"
+    # Strip trailing source citation like "(TỲ VỊ LUẬN)" or "(KIM QUỸ YẾU LƯỢC)"
     base = re.sub(r"\s*\([^)]*\)\s*$", "", seg).strip()
     norm = _normalize_text(base, lowercase=True).rstrip(":").strip()
+    # Strip trailing modification qualifiers ("gia giảm", "gia vị", "hợp phương") before suffix check
+    # so headings like "BÁT VỊ HOÀN GIA GIẢM (KIM QUỸ YẾU LƯỢC)" never overwrite the disease title ("ĐÁI DẦM").
+    norm = re.sub(r"\s+(?:gia\s+giảm|gia\s+vị|hợp\s+phương)$", "", norm).strip()
     if not norm:
         return False
     if norm.startswith(_FORMULA_HEADING_PREFIXES):
@@ -193,6 +196,24 @@ def _is_disease_title(segment: str) -> bool:
     # "VIÊM LOÉT DẠ DÀY TÁ TRÀNG", "TEO DÂY THẦN KINH THỊ GIÁC", "TRÚNG THỬ (SAY NẮNG)").
     upper_ratio = sum(1 for ch in letters if ch.isupper()) / len(letters)
     return upper_ratio >= 0.85
+
+
+def _prepend_parent_context(doc: Document, active_parent: str, section: str) -> None:
+    """Prepend [DISEASE - subsection] to page_content when the disease title is missing from
+    the chunk lead, so Cross-Encoder Reranker and LLM Generator always see the disease context."""
+    parent_lead = active_parent.split("(")[0].strip()
+    if not parent_lead:
+        return
+    lead_norm = _normalize_text(parent_lead, lowercase=True)
+    body_lead = _normalize_text((doc.page_content or "")[:260], lowercase=True)
+    if lead_norm in body_lead:
+        return
+    # Keep a concise subsection label after the disease name (avoid duplicating the disease name).
+    sec_parts = [p.strip() for p in (section or "").split(" > ") if p.strip()]
+    filtered_parts = [p for p in sec_parts if _normalize_text(p, lowercase=True) != lead_norm]
+    sub_label = " > ".join(filtered_parts[-2:]) if filtered_parts else ""
+    header = f"[{active_parent} - {sub_label}]" if sub_label else f"[{active_parent}]"
+    doc.page_content = f"{header}\n{doc.page_content}"
 
 
 def _enrich_parent_headings(documents: List[Document]) -> List[Document]:
@@ -240,6 +261,10 @@ def _enrich_parent_headings(documents: List[Document]) -> List[Document]:
         section_norm = _normalize_text(section, lowercase=True)
         if active_norm in section_norm:
             meta["parent_heading"] = active_parent
+            # Even when the disease title appears in `section` (e.g. "VIÊM AMIDAN > 1.1. Thể nhẹ"
+            # or "1.3. Thể xơ gan cổ trướng"), continuation chunks like "Tất cả làm thang sắc uống..."
+            # often lack the disease name in `page_content`; prepend it for Cross-Encoder & Generator.
+            _prepend_parent_context(doc, active_parent, section)
             continue
 
         should_inherit = (
@@ -252,11 +277,7 @@ def _enrich_parent_headings(documents: List[Document]) -> List[Document]:
             new_section = f"{active_parent} > {section}" if section else active_parent
             meta["section"] = new_section
             meta["parent_heading"] = active_parent
-            # Prepend parent disease context when absent from chunk lead so both
-            # Cross-Encoder Reranker and LLM Generator immediately know which disease this chunk belongs to.
-            parent_lead = active_parent.split("(")[0].strip()
-            if parent_lead and _normalize_text(parent_lead, lowercase=True) not in _normalize_text(doc.page_content[:260], lowercase=True):
-                doc.page_content = f"[{active_parent} - {section}]\n{doc.page_content}"
+            _prepend_parent_context(doc, active_parent, section)
 
     return documents
 

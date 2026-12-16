@@ -290,6 +290,7 @@ Rules:
   - "theory": asks about lý luận cơ bản, tạng tượng, quan hệ biểu lý, âm dương ngũ hành.
   - "general": definitions, symptoms, general overview.
 - Preserve exact Vietnamese medical terms, disease names, herbs, and formula names in every "query".
+- CRITICAL FOR COMPARISONS: When comparing the SAME formula across 2+ diseases or textbooks (e.g. comparing "Bổ trung ích khí thang" for Disease A vs Disease B), EVERY sub_query MUST explicitly contain BOTH the exact formula name AND the exact disease name! Never drop the formula name or replace it with the disease name.
 """
     prompt = ChatPromptTemplate.from_messages([
         ("system", sys_prompt),
@@ -316,8 +317,9 @@ def build_generator(llm, max_docs: Optional[int] = None):
 You are a precise Vietnamese traditional medicine (YHCT) question-answering assistant.
 Use ONLY the provided Context for all medical facts, symptoms, formulas, and dosages. Do not use outside knowledge.
 You may use Conversation History only to maintain continuity and avoid repeating yourself, never as a medical source.
-If the Context is not enough, say exactly:
+If the Context contains NO relevant information to answer ANY part of the question, say exactly:
 "Tài liệu hiện tại không chứa đủ thông tin chính xác để trả lời câu hỏi này."
+If the Context supports SOME parts of a multi-part or comparison question but lacks another part, ALWAYS answer every supported part completely with citations [1], [2] first, then briefly state which specific part is missing from the provided documents — NEVER refuse the entire question when at least one part is supported.
 
 Rules:
 - Answer in the same language as the user's question. If the question is Vietnamese, answer in Vietnamese.
