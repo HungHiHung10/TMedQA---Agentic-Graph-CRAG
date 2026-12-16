@@ -36,7 +36,7 @@ _load_dotenv(BASE_DIR / ".env")
 # --- MODEL CONFIG ---
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "keepitreal/vietnamese-sbert")
 RERANKER_MODEL_NAME = os.getenv("RERANKER_MODEL_NAME", "AITeamVN/Vietnamese_Reranker")
-RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "512"))
+RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "384"))
 VECTOR_STORE_BACKEND = os.getenv("VECTOR_STORE_BACKEND", "auto").strip().lower()
 
 # API-backed LLM config. Values default to the provider chain declared in .env.
@@ -103,7 +103,7 @@ FILES = {
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "4"))
-RERANK_CANDIDATE_K = int(os.getenv("RERANK_CANDIDATE_K", "12"))
+RERANK_CANDIDATE_K = int(os.getenv("RERANK_CANDIDATE_K", "10"))
 RRF_CANDIDATE_K = int(os.getenv("RRF_CANDIDATE_K", "30"))
 SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.3"))
 RERANKER_SCORE_THRESHOLD = float(os.getenv("RERANKER_SCORE_THRESHOLD", "0.25"))

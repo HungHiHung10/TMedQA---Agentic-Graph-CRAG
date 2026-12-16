@@ -103,7 +103,7 @@ def _model_name(provider: str) -> str:
         f"Missing model config for LLM provider '{provider}'. "
         f"Set {provider_cfg['model_env']} in .env."
     )
-def _chat_model(provider: str, max_tokens: int, model_override: str = None):
+def _chat_model(provider: str, max_tokens: int, model_override: str = None, has_fallback: bool = False):
     try:
         from langchain_openai import ChatOpenAI
     except ImportError as exc:
@@ -119,17 +119,28 @@ def _chat_model(provider: str, max_tokens: int, model_override: str = None):
         return None
 
     model_to_use = model_override or _model_name(provider)
+    # Fail over immediately when another provider sits behind this model so 429 rate limits
+    # never waste 8-12s retrying before reaching the healthy fallback.
+    if has_fallback:
+        retries = int(os.getenv("LLM_FALLBACK_CHAIN_RETRIES", "0"))
+    else:
+        retries = int(os.getenv("LLM_MAX_RETRIES", "2"))
     kwargs = {
         "model": model_to_use,
         "api_key": api_key,
         "temperature": 0,
         "max_tokens": max_tokens,
         "timeout": float(os.getenv("LLM_TIMEOUT_SECONDS", "25")),
-        "max_retries": int(os.getenv("LLM_MAX_RETRIES", "2")),
+        "max_retries": retries,
     }
 
     if provider_cfg["base_url"]:
         kwargs["base_url"] = provider_cfg["base_url"]
+
+    # Prevent reasoning models (e.g. openai/gpt-oss-120b on Groq) from burning all max_tokens
+    # on hidden chain-of-thought and returning an empty content string for JSON planner/judge tasks.
+    if provider == "groq" and "gpt-oss" in model_to_use.lower():
+        kwargs["extra_body"] = {"reasoning_effort": "low"}
 
     if provider == "openrouter":
         kwargs["default_headers"] = {
@@ -141,28 +152,45 @@ def _chat_model(provider: str, max_tokens: int, model_override: str = None):
 
 
 def _api_llm(max_tokens: int, purpose: str):
-    configured_models: List[Tuple[str, str, object]] = []
-    for provider in _providers():
+    providers = _providers()
+    primary_specs: List[Tuple[str, str, str]] = []
+    secondary_specs: List[Tuple[str, str, str]] = []
+    for provider in providers:
         try:
             model_name = _model_name(provider)
-            model = _chat_model(provider, max_tokens=max_tokens)
-            if model is not None:
-                configured_models.append((provider, model_name, model))
+            primary_specs.append((provider, provider, model_name))
 
-            # Load provider-specific fallback model (e.g. GROQ_FALLBACK_MODEL)
+            # Queue provider-specific fallback model (e.g. GROQ_FALLBACK_MODEL) AFTER
+            # all primary providers in LLM_PROVIDER_CHAIN (e.g. groq -> gemini -> groq-fallback).
             fallback_var = f"{provider.upper()}_FALLBACK_MODEL"
             fallback_model = os.getenv(fallback_var, "").strip()
             if fallback_model and fallback_model != model_name:
-                fb_inst = _chat_model(provider, max_tokens=max_tokens, model_override=fallback_model)
-                if fb_inst is not None:
-                    configured_models.append((f"{provider}-fallback", fallback_model, fb_inst))
+                secondary_specs.append((provider, f"{provider}-fallback", fallback_model))
         except Exception as exc:
             print(f"[WARNING] Skip provider '{provider}': {exc}")
             continue
 
+    configured_specs = primary_specs + secondary_specs
+
+    configured_models: List[Tuple[str, str, object]] = []
+    for idx, (provider, label, model_name) in enumerate(configured_specs):
+        has_fallback = idx < len(configured_specs) - 1
+        try:
+            model = _chat_model(
+                provider,
+                max_tokens=max_tokens,
+                model_override=model_name,
+                has_fallback=has_fallback,
+            )
+            if model is not None:
+                configured_models.append((label, model_name, model))
+        except Exception as exc:
+            print(f"[WARNING] Skip provider '{label}': {exc}")
+            continue
+
     if not configured_models:
-        providers = ", ".join(_providers()) or "<empty>"
-        raise RuntimeError(f"No usable API LLM providers configured. Checked: {providers}")
+        providers_str = ", ".join(providers) or "<empty>"
+        raise RuntimeError(f"No usable API LLM providers configured. Checked: {providers_str}")
 
     provider_summary = ", ".join(f"{provider}:{model}" for provider, model, _ in configured_models)
     print(f"[INIT] Using API {purpose} LLM provider chain: {provider_summary}")
@@ -177,15 +205,15 @@ def load_llm():
 def load_planner_llm():
     planner_model = os.getenv("PLANNER_MODEL", "").strip()
     if planner_model:
-        model = _chat_model(LLM_PROVIDER, max_tokens=400, model_override=planner_model)
+        model = _chat_model(LLM_PROVIDER, max_tokens=1024, model_override=planner_model)
         if model is not None:
             print(f"[INIT] Using dedicated Planner LLM: {LLM_PROVIDER}:{planner_model}")
             return model
-    return _api_llm(max_tokens=400, purpose="planner")
+    return _api_llm(max_tokens=1024, purpose="planner")
 
 
 def load_judge():
-    return _api_llm(max_tokens=256, purpose="judge")
+    return _api_llm(max_tokens=1024, purpose="judge")
 # Backward-compatible names for older imports.
 HashingEmbeddings = HashingEmbeddingBackend
 load_embedding_backend = load_embeddings
