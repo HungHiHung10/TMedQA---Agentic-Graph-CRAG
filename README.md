@@ -319,15 +319,16 @@ TMed-QA implements an automated **2-Tier Evaluation Harness** (`eval/evaluate.py
   3. **Relevance**: Does the answer directly address the clinical question and intent?
   4. **Correctness**: Medical accuracy against verified YHCT textbooks (penalizing false abstentions).
 
-### Benchmark Progression (`baseline` → `v4`)
+### Benchmark Progression (`baseline` → `v4` → `v5`)
 
-| Metric | `baseline` | `v4` | Delta |
-| :--- | :---: | :---: | :---: |
-| **Tier 1 Rule Pass Rate** | 9 / 16 (56.2%) | **13 / 16 (81.2%)** | **+25.0% (+4 cases, 0 regressions)** |
-| **Context Recall (1–5)** | 4.00 | **4.50** | **+0.50** |
-| **Faithfulness (1–5)** | 5.00 | **4.94** | **Near-zero hallucination** |
-| **Correctness (1–5)** | 3.81 | **4.38** | **+0.57** |
-| **Latency P50 / P95 (CPU)** | 21.5s / 45.0s | **17.2s / 26.8s** | **-20% P50 / -40.5% P95** |
+| Metric | `baseline` | `v4` | `v5` | Total Gain |
+| :--- | :---: | :---: | :---: | :---: |
+| **Tier 1 Rule Pass Rate** | 9 / 16 (56.2%) | 13 / 16 (81.2%) | **15 / 16 (93.8%)** | **+37.6% (+6 cases, 0 regressions)** |
+| **Context Recall (1–5)** | 4.00 | 4.50 | **4.62** | **+0.62** |
+| **Faithfulness (1–5)** | 5.00 | 4.94 | **4.94** | **Near-zero hallucination** |
+| **Answer Relevance (1–5)** | — | — | **4.88** | **4-axis Judge** |
+| **Correctness (1–5)** | 3.81 | 4.38 | **4.62** | **+0.81** |
+| **Latency P50 / P95 (CPU)** | 21.5s / 45.0s | 17.2s / 26.8s | **13.0s / 26.9s** | **-40% P50 / -40% P95** |
 
 Run the evaluation suite locally:
 ```bash
