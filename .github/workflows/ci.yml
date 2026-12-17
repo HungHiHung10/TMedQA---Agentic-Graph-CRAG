@@ -1,0 +1,55 @@
+name: TMed-QA CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Syntax Check & Unit Tests (Python 3.11)
+    runs-on: ubuntu-latest
+
+    env:
+      USE_TF: "0"
+      USE_TORCH: "1"
+      TRANSFORMERS_NO_TF: "1"
+      TF_CPP_MIN_LOG_LEVEL: "3"
+      EMBEDDING_BACKEND: "hashing"
+      RERANKER_ENABLED: "false"
+      ENABLE_WEB_SEARCH: "false"
+      LANGFUSE_ENABLED: "false"
+      LANGSMITH_TRACING: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install CPU-only PyTorch & dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -r requirements.txt
+          pip install ruff
+
+      - name: Static syntax & undefined-name check
+        run: |
+          python -m compileall -q app.py main.py eval modules tests
+          ruff check --select=E9,F63,F7,F82 app.py main.py eval modules tests
+
+      - name: Run unit test suite (offline, 0 API calls)
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
