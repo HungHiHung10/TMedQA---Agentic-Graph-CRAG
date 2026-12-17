@@ -26,6 +26,7 @@ scipy
 # --- Tools & Utilities ---
 docx2txt
 pymupdf
+pillow
 pandas
 openpyxl
 tqdm

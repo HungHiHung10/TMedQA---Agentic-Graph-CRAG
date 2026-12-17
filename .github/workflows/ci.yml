@@ -52,4 +52,4 @@ jobs:
 
       - name: Run unit test suite (offline, 0 API calls)
         run: |
-          python -m unittest discover -s tests -p "test_*.py" -v
+          python -u -m unittest discover -s tests -p "test_*.py" -v
