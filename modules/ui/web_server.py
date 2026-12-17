@@ -27,6 +27,7 @@ from modules.ingestion.sources import (
 )
 from modules.memory.store import get_memory_store
 from modules.observability.tracing import get_tracing_status
+from modules.rag.chains import get_reranker_info
 from modules.rag.service import (
     answer_question as run_question,
     clear_retriever,
@@ -94,7 +95,7 @@ async def get_system_info():
         "title": "TMed-QA",
         "description": "Agentic Corrective RAG (CRAG) Medical Assistant (Hybrid RRF + Cross-Encoder Reranker)",
         "embedding_model": EMBEDDING_MODEL_NAME,
-        "reranker_model": os.getenv("RERANKER_MODEL_NAME", RERANKER_MODEL_NAME),
+        "reranker_model": get_reranker_info(),
         "reranker_threshold": float(os.getenv("RERANKER_SCORE_THRESHOLD", str(RERANKER_SCORE_THRESHOLD))),
         "rerank_candidate_k": int(os.getenv("RERANK_CANDIDATE_K", str(RERANK_CANDIDATE_K))),
         "llm_provider": LLM_PROVIDER,

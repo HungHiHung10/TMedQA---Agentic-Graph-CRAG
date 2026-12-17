@@ -39,6 +39,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from modules.memory.store import MemoryStore
 from modules.models import get_last_used_provider, load_judge
 from modules.observability.tracing import build_trace_config, flush_traces
+from modules.rag.api_reranker import get_last_used_reranker
 from modules.rag.service import build_workflow
 from modules.ui.formatting import (
     finalize_answer,
@@ -311,6 +312,7 @@ def invoke_direct(
             "sub_query_plans": result.get("sub_query_plans"),
             "web_search_needed": result.get("web_search_needed"),
             "reranker_used": result.get("reranker_used"),
+            "reranker_provider": get_last_used_reranker(),
             "planner_provider": get_last_used_provider("planner"),
             "generation_provider": get_last_used_provider("generation"),
         },

@@ -12,7 +12,17 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import Tool
 
-from modules.settings import RERANKER_MAX_LENGTH, RERANKER_MODEL_NAME, RETRIEVAL_K
+from modules.rag.api_reranker import (
+    APIReranker,
+    configured_api_reranker_specs,
+    get_last_used_reranker,
+)
+from modules.settings import (
+    RERANKER_BACKEND,
+    RERANKER_MAX_LENGTH,
+    RERANKER_MODEL_NAME,
+    RETRIEVAL_K,
+)
 from modules.text_utils import clean_mojibake_label, friendly_source_name
 
 
@@ -37,16 +47,11 @@ def _reranker_device() -> str:
         return "cpu"
 
 
-@lru_cache(maxsize=1)
-def get_reranker():
-    if not _enabled("RERANKER_ENABLED", default="true"):
-        print("[INFO] Re-ranker disabled via RERANKER_ENABLED=false; using RRF fallback.")
-        return None
-
+def _load_local_reranker():
     try:
         from sentence_transformers import CrossEncoder
     except ImportError as exc:
-        print(f"[WARNING] Re-ranker unavailable: {exc}")
+        print(f"[WARNING] Local Cross-Encoder unavailable: {exc}")
         return None
 
     model_name = os.getenv("RERANKER_MODEL_NAME", RERANKER_MODEL_NAME).strip() or RERANKER_MODEL_NAME
@@ -54,7 +59,7 @@ def get_reranker():
     local_only = _enabled("RERANKER_LOCAL_FILES_ONLY", default="false")
     device = _reranker_device()
 
-    print(f"[INIT] Loading Cross-Encoder Re-ranker: {model_name} (device={device}, max_length={max_length})...")
+    print(f"[INIT] Loading Local Cross-Encoder Re-ranker: {model_name} (device={device}, max_length={max_length})...")
     try:
         return CrossEncoder(
             model_name,
@@ -71,6 +76,37 @@ def get_reranker():
     except Exception as exc:
         print(f"[WARNING] Re-ranker could not be loaded ({exc}); falling back to RRF ranking.")
         return None
+
+
+@lru_cache(maxsize=1)
+def get_reranker():
+    if not _enabled("RERANKER_ENABLED", default="true"):
+        print("[INFO] Re-ranker disabled via RERANKER_ENABLED=false; using RRF fallback.")
+        return None
+
+    backend = os.getenv("RERANKER_BACKEND", RERANKER_BACKEND).strip().lower() or "auto"
+    if backend in {"api", "auto"}:
+        specs = configured_api_reranker_specs()
+        if specs:
+            api_reranker = APIReranker(specs=specs)
+            print(f"[INIT] Using API Re-ranker chain: {api_reranker.summary}")
+            return api_reranker
+        if backend == "api":
+            print("[WARNING] RERANKER_BACKEND=api but no JINA/COHERE/VOYAGE API keys found; falling back to local.")
+
+    return _load_local_reranker()
+
+
+def get_reranker_info() -> str:
+    if not _enabled("RERANKER_ENABLED", default="true"):
+        return "disabled"
+    backend = os.getenv("RERANKER_BACKEND", RERANKER_BACKEND).strip().lower() or "auto"
+    if backend in {"api", "auto"}:
+        specs = configured_api_reranker_specs()
+        if specs:
+            return "api: " + ", ".join(f"{p}:{m}" for p, m, _, _ in specs)
+    model_name = os.getenv("RERANKER_MODEL_NAME", RERANKER_MODEL_NAME).strip() or RERANKER_MODEL_NAME
+    return f"local: {model_name}"
 
 
 def clear_reranker_cache() -> None:
@@ -99,12 +135,31 @@ def _trim_for_rerank(doc: Document, max_chars: int = 1400) -> str:
     return text
 
 
+def _format_api_ranked(
+    doc_list: List[Document],
+    raw_scores: List[float],
+    provider_key: str,
+) -> List[Tuple[Document, float, float]]:
+    ranked: List[Tuple[Document, float, float]] = []
+    for doc, raw_score in zip(doc_list, raw_scores):
+        # Clamp API relevance scores into [0, 1] (e.g. jina-reranker-v3 outputs slight negatives for OOS).
+        norm_score = max(0.0, min(1.0, float(raw_score)))
+        metadata = dict(getattr(doc, "metadata", {}) or {})
+        metadata["rerank_score"] = round(norm_score, 4)
+        metadata["rerank_raw_score"] = round(float(raw_score), 4)
+        metadata["rerank_provider"] = provider_key
+        scored_doc = Document(page_content=doc.page_content, metadata=metadata)
+        ranked.append((scored_doc, norm_score, float(raw_score)))
+    ranked.sort(key=lambda item: item[1], reverse=True)
+    return ranked
+
+
 def rerank_documents(
     question: str,
     documents: Sequence[Document],
     batch_size: int = 16,
 ) -> Optional[List[Tuple[Document, float, float]]]:
-    """Batch-score candidate documents with the Cross-Encoder reranker.
+    """Score candidate documents using either the configured API reranker or local Cross-Encoder.
 
     Returns:
         Sorted list of (Document_copy_with_scores, normalized_score, raw_score),
@@ -117,6 +172,15 @@ def rerank_documents(
     doc_list = list(documents or [])
     if not doc_list:
         return []
+
+    if isinstance(reranker, APIReranker):
+        texts = [_trim_for_rerank(doc, max_chars=2000) for doc in doc_list]
+        res = reranker.score_documents(question, texts)
+        if res is None:
+            print("[WARNING] All API rerankers failed; falling back to RRF ranking.")
+            return None
+        raw_scores, provider_key = res
+        return _format_api_ranked(doc_list, raw_scores, provider_key)
 
     pairs = [(question, _trim_for_rerank(doc)) for doc in doc_list]
     try:
@@ -140,6 +204,7 @@ def rerank_documents(
         metadata = dict(getattr(doc, "metadata", {}) or {})
         metadata["rerank_score"] = round(float(norm_score), 4)
         metadata["rerank_raw_score"] = round(float(raw_score), 4)
+        metadata["rerank_provider"] = "local"
         scored_doc = Document(page_content=doc.page_content, metadata=metadata)
         ranked.append((scored_doc, float(norm_score), float(raw_score)))
 
@@ -151,25 +216,36 @@ def rerank_documents_multi(
     groups: Sequence[Tuple[str, Sequence[Document]]],
     batch_size: int = 16,
 ) -> Optional[List[List[Tuple[Document, float, float]]]]:
-    """Score multiple (sub_query, docs) groups in ONE batched Cross-Encoder forward pass."""
+    """Score multiple (sub_query, docs) groups via concurrent API calls or one local batch pass."""
     reranker = get_reranker()
     if reranker is None:
         return None
 
-    all_pairs: List[Tuple[str, str]] = []
-    doc_lists: List[List[Document]] = []
-    spans: List[Tuple[int, int]] = []
+    doc_lists: List[List[Document]] = [list(docs or []) for _, docs in groups]
+    if not any(doc_lists):
+        return [[] for _ in groups]
 
-    for sub_q, docs in groups:
-        dlist = list(docs or [])
-        doc_lists.append(dlist)
+    if isinstance(reranker, APIReranker):
+        api_groups = [
+            (sub_q, [_trim_for_rerank(doc, max_chars=2000) for doc in dlist])
+            for (sub_q, _), dlist in zip(groups, doc_lists)
+        ]
+        api_results = reranker.score_groups(api_groups)
+        if api_results is None:
+            print("[WARNING] Multi-group API reranker failed; falling back to RRF ranking.")
+            return None
+        return [
+            _format_api_ranked(dlist, raw_scores, provider_key)
+            for dlist, (raw_scores, provider_key) in zip(doc_lists, api_results)
+        ]
+
+    all_pairs: List[Tuple[str, str]] = []
+    spans: List[Tuple[int, int]] = []
+    for (sub_q, _), dlist in zip(groups, doc_lists):
         start = len(all_pairs)
         for doc in dlist:
             all_pairs.append((sub_q, _trim_for_rerank(doc)))
         spans.append((start, len(all_pairs)))
-
-    if not all_pairs:
-        return [[] for _ in groups]
 
     try:
         try:
@@ -198,6 +274,7 @@ def rerank_documents_multi(
             metadata = dict(getattr(doc, "metadata", {}) or {})
             metadata["rerank_score"] = round(float(norm_score), 4)
             metadata["rerank_raw_score"] = round(float(raw_score), 4)
+            metadata["rerank_provider"] = "local"
             scored_doc = Document(page_content=doc.page_content, metadata=metadata)
             ranked.append((scored_doc, float(norm_score), float(raw_score)))
         ranked.sort(key=lambda item: item[1], reverse=True)
@@ -210,6 +287,12 @@ def rerank_score(question: str, document: str) -> Optional[float]:
     reranker = get_reranker()
     if reranker is None:
         return None
+
+    if isinstance(reranker, APIReranker):
+        res = reranker.score_documents(question, [document])
+        if res is None or not res[0]:
+            return None
+        return max(0.0, min(1.0, float(res[0][0])))
 
     try:
         return float(reranker.predict([(question, document)])[0])

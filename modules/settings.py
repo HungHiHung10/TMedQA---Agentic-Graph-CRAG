@@ -35,6 +35,13 @@ _load_dotenv(BASE_DIR / ".env")
 
 # --- MODEL CONFIG ---
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "keepitreal/vietnamese-sbert")
+RERANKER_BACKEND = os.getenv("RERANKER_BACKEND", "auto").strip().lower()  # api | local | auto
+RERANKER_API_CHAIN = [
+    p.strip().lower()
+    for p in os.getenv("RERANKER_API_CHAIN", "jina,cohere,voyage").split(",")
+    if p.strip()
+]
+RERANKER_API_TIMEOUT_SECONDS = float(os.getenv("RERANKER_API_TIMEOUT_SECONDS", "15"))
 RERANKER_MODEL_NAME = os.getenv("RERANKER_MODEL_NAME", "AITeamVN/Vietnamese_Reranker")
 RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "384"))
 VECTOR_STORE_BACKEND = os.getenv("VECTOR_STORE_BACKEND", "auto").strip().lower()
