@@ -142,7 +142,7 @@ flowchart LR
 | **Memory (2-Tier)** | **Redis** (Hot window 4 lượt, TTL 24h) + **SQLite** (Cold `chat_sessions`, `chat_messages`, `query_telemetry`) | Tự chạy thuần SQLite khi Redis chưa bật; khôi phục phiên khi F5 |
 | **Planner & Routing** | Fast-Path Rule (`0ms`) cho chit-chat/câu đơn + LLM JSON Planner (`temperature=0`) tách `2–4` sub-queries & `book_filter` | Fallback về regex nếu Planner LLM lỗi; chit-chat không chạy RAG |
 | **Stage 1: Retrieval** | `ArtifactHybridRetriever` — Parallel BM25 + Dense + IDF Phrase RRF (`k = 60`) + Dosage & Pediatric boost | Tự chuyển BM25 thuần nếu lệch chiều vector; kế thừa tiêu đề bệnh cha |
-| **Stage 2: Rerank & Expand** | `AITeamVN/Vietnamese_Reranker` (Stratified Top-K: 2 chunk/sub-query) → **Neighbor Expansion `[-1, +2]` + Interval Merge** | Fallback RRF khi reranker lỗi; dừng ở ranh giới bệnh mới; giữ chunk gốc khi `max_bm25 >= 15` |
+| **Stage 2: Rerank & Expand** | Pluggable Reranker: **API (`Jina v3 → Cohere v3.5 → Voyage 2.5`)** hoặc Local `Vietnamese_Reranker` → **Neighbor Expansion `[-1, +2]` + Interval Merge** | Circuit Breaker 429 tự chuyển provider; đổi API ↔ Local bằng 1 biến `.env` |
 | **Generation & UI** | LLM Chain (`Groq` → `Gemini`), quy tắc **Pediatric Safety**, disclaimer tiếng Việt chuẩn, ẩn nguồn rác khi abstain | `_fallback_answer` trích đoạn nguyên văn khi LLM API lỗi |
 
 ---
@@ -177,7 +177,8 @@ TMed-QA/
     │   ├── retriever.py       # In-memory fallback hybrid retriever
     │   └── vector_store.py    # Artifact / Chroma / in-memory store factory
     ├── rag/
-    │   ├── chains.py          # Planner, Contextualizer, Cross-Encoder Reranker, Rewriter & Generator
+    │   ├── api_reranker.py    # Multi-provider API Reranker (Jina v3 → Cohere v3.5 → Voyage 2.5) + 429 Circuit Breaker
+    │   ├── chains.py          # Planner, Contextualizer, Pluggable API/Local Reranker, Rewriter & Generator
     │   ├── graph.py           # LangGraph CRAG workflow (plan → retrieve → rerank → expand → generate)
     │   └── service.py         # Application service layer for QA invocations
     └── ui/
@@ -325,16 +326,20 @@ TMed-QA implements an automated **2-Tier Evaluation Harness** (`eval/evaluate.py
 
 - **`v1` (Baseline):** Hybrid BM25 + Dense + Phrase RRF, Cross-Encoder Reranker, Unified Planner, Asymmetric Neighbor Expansion `[-1, +2]`, 2-tier Memory.
 - **`v2`:** Universal Parent Disease-Heading Enrichment + Runtime Heading BM25 Boost, Structured `aspect`/`hint_book` Planner, Single-Batch Reranking (`max_length=384`), Unaccented Rerank Split-Brain Fix.
-- **`v3` (Current):** 429 Circuit Breaker + Cooldown Failover, `gia giảm` Formula Heading Guard, Continuation Chunk Headers, Partial Answer Rule, and Local-Corpus-Only Scope Guard.
+- **`v3` (Local CPU Reranker):** 429 Circuit Breaker + Cooldown Failover, `gia giảm` Formula Heading Guard, Continuation Chunk Headers, Partial Answer Rule, and Local-Corpus-Only Scope Guard.
+- **`v4` (API Reranker):** Pluggable Multi-Provider API Reranker (`Jina v3 → Cohere v3.5 → Voyage 2.5`) with 429 Circuit Breaker & concurrent multi-sub-query scoring — cuts P50 latency **4.1×** (`13.0s → 3.2s`) and saves ~1.8 GB RAM (switchable back to `local` / future quantized models via `.env`).
 
-| Metric | `v1` (Baseline) | `v2` | **`v3` (Current)** | Total Gain |
+| Metric | `v1` (Baseline) | `v2` | `v3` (Local CPU) | **`v4` (API Reranker)** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Tier 1 Rule Pass Rate** | 9 / 16 (56.2%) | 13 / 16 (81.2%) | **15 / 16 (93.8%)** | **+37.6% (+6 cases, 0 regressions)** |
-| **Context Recall (1–5)** | 4.00 | 4.50 | **4.62** | **+0.62** |
-| **Faithfulness (1–5)** | 5.00 | 4.94 | **4.94** | **Near-zero hallucination** |
-| **Answer Relevance (1–5)** | — | — | **4.88** | **4-axis Judge** |
-| **Correctness (1–5)** | 3.81 | 4.38 | **4.62** | **+0.81** |
-| **Latency P50 / P95 (CPU)** | 21.5s / 45.0s | 17.2s / 26.8s | **13.0s / 26.9s** | **-40% P50 / -40% P95** |
+| **Tier 1 Rule Pass Rate** | 9 / 16 (56.2%) | 13 / 16 (81.2%) | **15 / 16 (93.8%)** | 13 / 16 (81.2%)* |
+| **Context Recall (1–5)** | 4.00 | 4.50 | **4.62** | 4.38 |
+| **Faithfulness (1–5)** | 5.00 | 4.94 | **4.94** | 4.75 |
+| **Answer Relevance (1–5)** | — | — | **4.88** | **4.81** |
+| **Correctness (1–5)** | 3.81 | 4.38 | **4.62** | 4.38 |
+| **Latency P50 / P95** | 21.5s / 45.0s | 17.2s / 26.8s | 13.0s / 26.9s | **3.2s / 4.8s (-85% vs v1)** |
+| **Turns Meeting Latency SLA** | 1 / 16 | 1 / 16 | 1 / 16 | **16 / 16 (100%)** |
+
+> *\*`v4` runs `jina-reranker-v3` via API (all 16 turns under 5s, zero local Cross-Encoder RAM); set `RERANKER_BACKEND=local` in `.env` anytime to switch back to local `AITeamVN/Vietnamese_Reranker` (or future ONNX INT8 / GPU).*
 
 Run the evaluation suite locally:
 ```bash
